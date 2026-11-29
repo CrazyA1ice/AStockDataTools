@@ -59,14 +59,23 @@ def _no_symlink_parents(path):
             raise ValueError("REFETCH_PATH_LINKED")
 
 
-def validate(root, work, codes, download, allow_cache_mutation):
+def validate(root, work, codes, download, allow_cache_mutation,
+             *, allowlist=ALLOWED):
     root, work = Path(root), Path(work)
     require(root.is_dir() and not root.is_symlink(),
             "REFETCH_QMT_ROOT_INVALID")
     _no_symlink_parents(root)
+    # The default public CLI is always the original 9-symbol safety list.
+    # A separately SHA-authenticated legacy-ledger coordinator may pass a
+    # verified per-stock allowlist for a single 3-stock batch. This alone
+    # does not enable a download: download + cache opt-in still required.
+    require(type(allowlist) is tuple and len(allowlist) <= 6000
+            and len(set(allowlist)) == len(allowlist)
+            and all(type(c) is str and CODE.fullmatch(c) for c in allowlist),
+            "REFETCH_ALLOWLIST_INVALID")
     require(type(codes) is tuple and 1 <= len(codes) <= MAX_CODES
             and len(set(codes)) == len(codes)
-            and all(type(c) is str and c in ALLOWED and CODE.fullmatch(c)
+            and all(type(c) is str and c in allowlist and CODE.fullmatch(c)
                     for c in codes), "REFETCH_CODES_NOT_ALLOWLISTED")
     require(type(download) is bool and type(allow_cache_mutation) is bool,
             "REFETCH_FLAG_INVALID")
@@ -157,9 +166,10 @@ def api_response_to_rows(result, code):
 
 
 def run(root, work, codes=A.ANCHORS, *, download=False,
-        allow_cache_mutation=False, xtdata=None, emit=print):
+        allow_cache_mutation=False, allowlist=ALLOWED, xtdata=None, emit=print):
     """Only 2026-11-13; re-download changes QMT cache, NOT market storage."""
-    root, work = validate(root, work, codes, download, allow_cache_mutation)
+    root, work = validate(root, work, codes, download, allow_cache_mutation,
+                          allowlist=allowlist)
     baseline = preflight(root, codes)
     if not download:
         summary = {"format": FORMAT, "status": "REFETCH_PREFLIGHT_ONLY",
@@ -315,7 +325,8 @@ def main(argv=None):
     except Exception as exc:
         safe = {
             "REFETCH_PATH_LINKED", "REFETCH_QMT_ROOT_INVALID",
-            "REFETCH_CODES_NOT_ALLOWLISTED", "REFETCH_FLAG_INVALID",
+            "REFETCH_CODES_NOT_ALLOWLISTED", "REFETCH_ALLOWLIST_INVALID",
+            "REFETCH_FLAG_INVALID",
             "REFETCH_CACHE_MUTATION_NOT_AUTHORIZED",
             "REFETCH_WORKSPACE_INSIDE_DATADIR",
             "REFETCH_WORKSPACE_INVALID", "REFETCH_ONE_MIN_FOLDER_INVALID",

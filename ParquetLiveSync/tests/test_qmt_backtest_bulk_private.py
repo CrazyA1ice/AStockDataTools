@@ -322,7 +322,7 @@ class BatchTests(unittest.TestCase):
              patch("qmt_1m_pipeline.overlap_calibrate", return_value=overlap_gate) as fit:
             result = B.run(Path(self.tmp.name), self.work,
                            self.day, self.day, ["600000.SH"],
-                           action="overlap", emit=lambda _: None)
+                           action="overlap", xtdata=object(), emit=lambda _: None)
         p = result["proof"]["600000.SH"]
         self.assertEqual(p["status"], "OVERLAP_MEASURED_NOT_COMPLETE_241")
         self.assertEqual(p["qmt_cached_minute_count"], 240)
@@ -339,7 +339,7 @@ class BatchTests(unittest.TestCase):
         with patch.object(B, "read_qmt", return_value={"600000.SH": CacheFrame()}):
             result = B.run(Path(self.tmp.name), self.work,
                            self.day, self.day, ["600000.SH"],
-                           action="overlap", emit=lambda _: None)
+                           action="overlap", xtdata=object(), emit=lambda _: None)
         p = result["proof"]["600000.SH"]
         self.assertEqual(p["status"], "READONLY_SOURCE_GRID_DIAGNOSIS_ONLY")
         self.assertEqual(p["missing_241_clock_count"], 72)
@@ -349,7 +349,7 @@ class BatchTests(unittest.TestCase):
         with patch.object(B, "read_qmt", return_value={}):
             result = B.run(Path(self.tmp.name), self.work,
                            self.day, self.day, ["600000.SH"],
-                           action="overlap", emit=lambda _: None)
+                           action="overlap", xtdata=object(), emit=lambda _: None)
         p = result["proof"]["600000.SH"]
         self.assertEqual(p["native_clock_status"], "NO_CACHED_MINUTES")
         self.assertEqual(p["qmt_cached_minute_count"], 0)

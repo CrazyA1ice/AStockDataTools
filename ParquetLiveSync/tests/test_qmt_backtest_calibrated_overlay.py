@@ -221,5 +221,24 @@ class OverlayTests(unittest.TestCase):
         self.assertTrue(result["missing_stockdays_not_fabricated"])
 
 
+    def test_16_changed_anchor_factor_rejected_on_load(self):
+        self._seal()
+        file = O._cal_path(self.work)
+        payload = O._load(file)
+        payload["categories"]["SZ"]["gate"]["volume"]["factor"] = 1.0
+        file.write_bytes(B.canonical(payload))
+        with patch.object(B, "plan_purchased", return_value=self.paid):
+            with self.assertRaisesRegex(ValueError, "OVERLAY_SEALED_ANCHOR_GATE_INVALID"):
+                O.load_cal(self.root, self.work)
+
+    def test_17_build_no_native_source_only_isolates_one_stock(self):
+        self._seal()
+        report = self._build()
+        self.assertEqual(report["results"][0]["status"], "ISOLATED")
+        self.assertIn("OVERLAY_FILE_MISSING_OR_LINKED",
+                      report["results"][0]["reason"])
+        self.assertFalse(report["market_files_written"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,9 @@
 """Read-only QMT Nov13..25 cache gate: strictly synthetic DAT+SDK fixtures."""
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 from datetime import date, datetime
+from io import StringIO
 from pathlib import Path
 import json
 import sys
@@ -192,6 +194,27 @@ class NineDayNativeLocalTests(unittest.TestCase):
         item = json.loads(self.captured[0].split("=", 1)[1])
         self.assertEqual(item["status"], "NATIVE_LOCAL_DAT_MISSING_NOT_CERTIFIED")
         self.assertFalse(result["migration_apply_authorized"])
+
+
+    def test_13_cli_failure_has_only_whitelisted_classification(self):
+        output = StringIO()
+        with patch.object(M, "run", side_effect=ValueError(
+                "QMT_NATIVE_READONLY_XTQUANT_UNAVAILABLE")):
+            with redirect_stdout(output):
+                rc = M.main(["--data-dir", "D:/private/local/datadir"])
+        report = json.loads(output.getvalue())
+        self.assertEqual(rc, 3)
+        self.assertEqual(report["failure_code"],
+                         "QMT_NATIVE_READONLY_XTQUANT_UNAVAILABLE")
+        self.assertNotIn("D:/private", output.getvalue())
+        self.assertFalse(report["migration_apply_authorized"])
+
+    def test_14_unknown_sdk_text_hidden_by_allowlist(self):
+        secret = "D:/private/stock_600000.SH_trade_price_10.5"
+        self.assertEqual(M.safe_error(ValueError(secret)),
+                         "QMT_NATIVE_READONLY_UNKNOWN_ERROR_REVIEW_REQUIRED")
+        self.assertEqual(M.safe_error(RuntimeError(secret)),
+                         "QMT_NATIVE_READONLY_UNKNOWN_ERROR_REVIEW_REQUIRED")
 
 
 if __name__ == "__main__":

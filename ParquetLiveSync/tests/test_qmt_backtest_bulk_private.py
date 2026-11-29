@@ -318,7 +318,7 @@ class BatchTests(unittest.TestCase):
             "amount": {"factor": 1.0}
         }
         with patch.object(B, "read_qmt", return_value={"600000.SH": CacheFrame()}), \
-             patch("minute_paid_calibration.source_day_rows", return_value=({}, None, "abc")), \\
+             patch("minute_paid_calibration.source_day_rows", return_value=({}, None, "abc")), \
              patch("qmt_1m_pipeline.overlap_calibrate", return_value=overlap_gate) as fit:
             result = B.run(Path(self.tmp.name), self.work,
                            self.day, self.day, ["600000.SH"],

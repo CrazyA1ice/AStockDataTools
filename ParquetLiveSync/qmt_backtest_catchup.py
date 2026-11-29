@@ -204,6 +204,9 @@ def status_pinned(work, start, end, plan, sha):
     calibrated_1m = 0
     day_holes = 0
     minute_holes = 0
+    expected_stockdays_if_continuously_listed = 0
+    calibrated_stock_shards = 0
+    isolated_stocks = []
     first_missing = None
     for i, stocks in enumerate(plan["batches"]):
         receipt_path = folder / f"batch-{sha[:16]}-{i:04d}.json"
@@ -220,6 +223,26 @@ def status_pinned(work, start, end, plan, sha):
         calibrated_1m += coverage["calibrated_overlay_1min_stockdays"]
         day_holes += coverage["qmt_1d_gap_stockdays"]
         minute_holes += coverage["native_1m_gap_stockdays"]
+        expected_stockdays_if_continuously_listed += (
+            coverage["expected_stockdays_if_continuously_listed"])
+        receipt = O._load(receipt_path)
+        for detail in receipt["calibrated_detail"]:
+            if detail["status"] in ("CALIBRATED_PRIVATE_SHARD",
+                                    "REUSED_CALIBRATED"):
+                calibrated_stock_shards += 1
+            elif detail["status"] == "ISOLATED":
+                isolated_stocks.append({
+                    "batch_index": i, "stock": detail["stock"],
+                    "reason": str(detail.get("reason", "NO_REASON"))[:180],
+                })
+            else:
+                B.require(False, "CATCHUP_PROGRESS_UNKNOWN_CALIBRATION_STATUS")
+    B.require(calibrated_stock_shards + len(isolated_stocks)
+              == completed * BATCH_SIZE
+              or completed == len(plan["batches"])
+              and calibrated_stock_shards + len(isolated_stocks)
+              == sum(len(plan["batches"][i]) for i in range(completed)),
+              "CATCHUP_PROGRESS_STOCK_SHARD_COUNT_MISMATCH")
     return {
         "status": "CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY",
         "plan_sha256": sha,
@@ -231,6 +254,13 @@ def status_pinned(work, start, end, plan, sha):
         "verified_native_1m_stockdays": complete_1m,
         "verified_independent_qmt_1d_stockdays": independent_1d,
         "verified_calibrated_1min_stockdays": calibrated_1m,
+        "expected_stockdays_if_continuously_listed":
+            expected_stockdays_if_continuously_listed,
+        "calibrated_stock_shards": calibrated_stock_shards,
+        "isolated_stock_shards": len(isolated_stocks),
+        "isolated_stocks": isolated_stocks,
+        "calibrated_1min_gap_stockdays_in_completed_batches":
+            expected_stockdays_if_continuously_listed - calibrated_1m,
         "qmt_1d_gap_stockdays_in_completed_batches": day_holes,
         "native_1m_gap_stockdays_in_completed_batches": minute_holes,
         "sector_snapshot_not_historical_complete": True,

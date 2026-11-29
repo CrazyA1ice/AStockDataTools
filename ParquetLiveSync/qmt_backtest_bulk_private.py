@@ -23,7 +23,7 @@ import shutil
 FORMAT = "qmt_bulk_backtest_private_native_stage_v1"
 FIELDS = ("open", "high", "low", "close", "volume", "amount")
 CN = timezone(timedelta(hours=8))
-STOCK = re.compile(r"^(\\d{6})\\.(SH|SZ|BJ)$")
+STOCK = re.compile(r"^(\d{6})\.(SH|SZ|BJ)$")
 PERIOD = {"1m": "1min", "1d": "day"}
 ANCHORS = ("600000.SH", "000001.SZ", "688001.SH")
 GRID = frozenset(
@@ -44,7 +44,7 @@ def require(condition, code):
 
 def normal_stock(value):
     name = str(value).strip().upper()
-    if re.fullmatch(r"(SH|SZ|BJ)\\d{6}", name):
+    if re.fullmatch(r"(SH|SZ|BJ)\d{6}", name):
         name = name[2:] + "." + name[:2]
     require(STOCK.fullmatch(name) is not None, "BULK_STOCK_CODE_INVALID")
     return name
@@ -109,7 +109,7 @@ def parse_calendar(raw, start, end):
             "BULK_QMT_CALENDAR_INVALID")
     result = set()
     for value in raw:
-        if type(value) is str and re.fullmatch(r"\\d{8}", value):
+        if type(value) is str and re.fullmatch(r"\d{8}", value):
             day = date.fromisoformat(value[:4] + "-" + value[4:6] + "-" + value[6:])
         elif type(value) is int and 20000101 <= value <= 20991231:
             value = str(value)
@@ -324,10 +324,9 @@ def run(root, work, start, end, codes, *, action="plan",
     if xtdata is None:
         from xtquant import xtdata
     if action == "overlap":
-        from datetime import date as _date
-        from minute_paid_calibration import source_day_rows
+                from minute_paid_calibration import source_day_rows
         from qmt_1m_pipeline import overlap_calibrate
-        anchor_day = _date(2026, 9, 30)
+        anchor_day = date(2026, 9, 30)
         raw = read_qmt(xtdata, codes, "1m", anchor_day, anchor_day)
         proof = {}
         for code in codes:

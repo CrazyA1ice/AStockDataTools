@@ -171,6 +171,44 @@ def parse_daily_date(value):
     return parse_time(value).date()
 
 
+
+def overlap_clock_diagnostic(rows, anchor_day):
+    """Observe actual cached 1m labels without pretending 240/169 == 241.
+
+    This is only a diagnostic for paid-source overlap. Production 241 native
+    stock-days continue to need a full 241 separate-opening native grid.
+    """
+    clock = []
+    for row in rows:
+        timestamp = datetime.fromisoformat(row["datetime_cn"]).astimezone(CN)
+        require(timestamp.date() == anchor_day, "BULK_OVERLAP_OUTSIDE_ANCHOR_DAY")
+        clock.append((timestamp.hour, timestamp.minute))
+    unique = set(clock)
+    missing = sorted(GRID - unique)
+    extra = sorted(unique - GRID)
+    if not rows:
+        status = "NO_CACHED_MINUTES"
+    elif len(rows) == 241 and len(unique) == 241 and not missing and not extra:
+        status = "EXACT_NATIVE_241"
+    elif (len(rows) == 240 and len(unique) == 240
+          and missing == [(9, 30)] and not extra):
+        status = "REAL_240_MISSING_0930"
+    else:
+        status = "PARTIAL_OR_OFFGRID_NOT_241"
+    return {
+        "qmt_cached_minute_count": len(rows),
+        "qmt_unique_clock_count": len(unique),
+        "native_clock_status": status,
+        "first_clock": f"{min(clock)[0]:02d}:{min(clock)[1]:02d}" if clock else None,
+        "last_clock": f"{max(clock)[0]:02d}:{max(clock)[1]:02d}" if clock else None,
+        "missing_241_clock_count": len(missing),
+        "missing_clock_first_eight": [f"{h:02d}:{m:02d}" for h, m in missing[:8]],
+        "offgrid_clock_count": len(extra),
+        "offgrid_clock_first_eight": [f"{h:02d}:{m:02d}" for h, m in extra[:8]],
+        "complete_241_source": status == "EXACT_NATIVE_241",
+    }
+
+
 def normalize_daily(frame, code, calendar):
     calendar = set(calendar)
     accepted, rejected, seen = {}, {}, set()
@@ -356,22 +394,40 @@ def run(root, work, start, end, codes, *, action="plan",
         raw = read_qmt(xtdata, codes, "1m", anchor_day, anchor_day)
         proof = {}
         for code in codes:
+            evidence = {"QMT_history_download_called": False,
+                        "purchased_241_append_authorized": False}
             try:
-                actual = normalize_frame(raw.get(code), code, anchor_day, anchor_day)
-                full, gaps = eligible_minute_days(actual, [anchor_day])
-                require(bool(full) and not gaps, "BULK_OVERLAP_NOT_EXACT_241")
+                frame = raw.get(code)
+                actual = ([] if frame is None
+                          else normalize_frame(frame, code, anchor_day, anchor_day))
+                clock = overlap_clock_diagnostic(actual, anchor_day)
+                evidence.update(clock)
+                if len(actual) < 200 or clock["offgrid_clock_count"]:
+                    evidence["status"] = "READONLY_SOURCE_GRID_DIAGNOSIS_ONLY"
+                    evidence["reason"] = "QMT_200_COMMON_REAL_BARS_REQUIRED_FOR_CALIBRATION"
+                    proof[code] = evidence
+                    continue
+                # Measure only genuinely observed overlap. A 240 source is
+                # useful for clock/unit diagnosis, NEVER proof of native 241.
                 original, _, paid_sha = source_day_rows(
-                    root, "1min", anchor_day, [code.split(".")[1] + code.split(".")[0]])
+                    root, "1min", anchor_day,
+                    [code.split(".")[1] + code.split(".")[0]])
+                evidence["purchased_source_sha256"] = paid_sha
                 gate = overlap_calibrate(code, actual, original)
-                proof[code] = {"status": "OVERLAP_MEASURED",
-                               "purchased_source_sha256": paid_sha,
-                               "gate": gate,
-                               "native_241_paid_timestamp_ready": gate["offset_ms"] == 0}
+                evidence["gate"] = gate
+                evidence["native_241_paid_timestamp_ready"] = (
+                    clock["complete_241_source"] and gate["offset_ms"] == 0)
+                evidence["status"] = (
+                    "OVERLAP_MEASURED_NATIVE_241" if clock["complete_241_source"]
+                    else "OVERLAP_MEASURED_NOT_COMPLETE_241")
             except Exception as exc:
-                proof[code] = {"status": "REVIEW_REQUIRED",
-                               "reason": str(exc)[:160]}
+                evidence["status"] = "REVIEW_REQUIRED"
+                evidence["reason"] = type(exc).__name__ + ": " + str(exc)[:180]
+            proof[code] = evidence
         result = {"status": "BULK_OVERLAP_READONLY", "proof": proof,
-                  "QMT_history_download_called": False, "market_files_written": False}
+                  "QMT_history_download_called": False,
+                  "purchased_241_append_authorized": False,
+                  "market_files_written": False}
         emit("QMT_BACKTEST_OVERLAP=" + json.dumps(result, sort_keys=True))
         return result
     # Stage is an explicit QMT-cache-mutating operation, never a paid merge.

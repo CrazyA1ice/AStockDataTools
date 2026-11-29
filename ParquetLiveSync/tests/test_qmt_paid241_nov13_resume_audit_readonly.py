@@ -257,5 +257,118 @@ class ResumeAuditTests(unittest.TestCase):
         self.assertFalse((self.work/"batch-plans").exists())
 
 
+    def fresh(self, filename, **kwargs):
+        return M.verify_checkpoint_fresh(
+            self.market, self.ws, self.dat, self.work, filename,
+            reader=self.reader, **kwargs)
+
+    def saved(self, **kwargs):
+        result=self.audit(**kwargs)
+        return M.save_checkpoint(self.work,result)["checkpoint_file"]
+
+    def test_23_fresh_reaudit_compares_complete_original_checkpoint_and_current(self):
+        filename=Path(self.saved(scan_limit=50)).name
+        result=self.fresh(filename,scan_limit=50)
+        self.assertEqual(result["status"],
+            "PRIVATE_CHECKPOINT_MATCHES_FRESH_READONLY_AUDIT")
+        self.assertEqual(result["verified_recovered_count"],1)
+        self.assertEqual([x["stock"] for x in result["next_batch"]],
+                         ["000006.SZ","000007.SZ","000008.SZ"])
+        self.assertTrue(result["source_DAT_sha_rechecked"])
+        self.assertTrue(result["freshness_is_instantaneous_not_download_authorization"])
+        self.assertFalse(result["QMT_history_download_called"])
+        self.assertFalse(result["market_files_written"])
+
+    def test_24_old_saved_checkpoint_stale_when_new_dat_sha_changes(self):
+        filename=Path(self.saved()).name
+        def changed(datadir,code,reader):
+            _, fp, grid, exact=self.fake_source(datadir,code,reader)
+            fp={"sha256":"d"*64}
+            return self.dat/(code+".DAT"),fp,grid,exact
+        with patch.object(M.B,"_source_full_or_suffix",side_effect=changed):
+            with self.assertRaisesRegex(ValueError,
+                "RESUME_CHECKPOINT_STALE_SOURCES_OR_PLAN"):
+                self.fresh(filename)
+
+    def test_25_private_candidate_digest_drift_invalidates_snapshot(self):
+        filename=Path(self.saved()).name
+        with patch.object(M.I,"one_stock",return_value={
+                "stock":self.recovered,"native_241_bars_verified":241,
+                "private_241_candidate_sha256":"d"*64}):
+            with self.assertRaisesRegex(ValueError,
+                "RESUME_CHECKPOINT_STALE_SOURCES_OR_PLAN"):
+                self.fresh(filename)
+
+    def test_26_private_backup_interruption_blocks_stale_plan_reuse(self):
+        filename=Path(self.saved()).name
+        with patch.object(M.I,"one_stock",side_effect=ValueError(
+                "RECOVERY_INDEX_CANDIDATE_NOT_UNIQUE")):
+            with self.assertRaisesRegex(ValueError,
+                "RESUME_CHECKPOINT_STALE_SOURCES_OR_PLAN"):
+                self.fresh(filename)
+
+    def test_27_ledger_sha_preflight_must_recheck_every_fresh_run(self):
+        filename=Path(self.saved()).name
+        with patch.object(M.B,"legacy_allowlist",side_effect=ValueError(
+                "LEDGER_BATCH_ORIGINAL_MONTH_SHA_UNEXPECTED")):
+            with self.assertRaisesRegex(ValueError,
+                "LEDGER_BATCH_ORIGINAL_MONTH_SHA_UNEXPECTED"):
+                self.fresh(filename)
+
+    def test_28_mismatched_scan_limit_makes_checkpoint_plan_stale(self):
+        filename=Path(self.saved(scan_limit=2)).name
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_STALE_SOURCES_OR_PLAN"):
+            self.fresh(filename,scan_limit=50)
+
+    def test_29_even_matching_partial_checkpoint_cannot_be_ready(self):
+        filename=Path(self.saved(scan_limit=2)).name
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_NEXT_BATCH_NOT_READY"):
+            self.fresh(filename,scan_limit=2)
+
+    def test_30_tampered_immutable_receipt_fails_before_fresh_qmt_probe(self):
+        path=Path(self.saved())
+        path.write_bytes(path.read_bytes()+b"x")
+        self.source_calls.clear()
+        with self.assertRaisesRegex(ValueError,"RESUME_CHECKPOINT_SHA_DRIFT"):
+            self.fresh(path.name)
+        self.assertEqual(self.source_calls,[])
+
+    def test_31_fresh_check_default_never_modifies_private_files(self):
+        filename=Path(self.saved()).name
+        before={str(p.relative_to(self.work)):hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in self.work.rglob("*") if p.is_file()}
+        self.fresh(filename)
+        after={str(p.relative_to(self.work)):hashlib.sha256(p.read_bytes()).hexdigest()
+               for p in self.work.rglob("*") if p.is_file()}
+        self.assertEqual(before,after)
+
+    def test_32_cli_freshness_flag_routes_only_into_reverification(self):
+        summary={"status":"PRIVATE_CHECKPOINT_MATCHES_FRESH_READONLY_AUDIT",
+                 "QMT_history_download_called":False,
+                 "market_files_written":False}
+        out=StringIO()
+        with patch.object(M,"verify_checkpoint_fresh",return_value=summary) as gate:
+            with redirect_stdout(out):
+                rc=M.main(["--root",str(self.market),
+                   "--workspace",str(self.ws),
+                   "--data-dir",str(self.dat),"--work",str(self.work),
+                   "--scan-limit","50","--verify-checkpoint-fresh",
+                   "nov13-resume-"+"a"*64+".json"])
+        self.assertEqual(rc,0)
+        self.assertEqual(gate.call_count,1)
+        self.assertEqual(gate.call_args.kwargs["scan_limit"],50)
+        self.assertIn("QMT_NOV13_FRESH_CHECKPOINT=",out.getvalue())
+        self.assertNotIn("QMT_NOV13_CHECKPOINT_SAVED=",out.getvalue())
+
+    def test_33_fresh_check_never_invokes_qmt_refetch_core(self):
+        filename=Path(self.saved()).name
+        with patch.object(M.F,"run",side_effect=AssertionError(
+                "QMT refetch must never be reachable")) as downloader:
+            self.fresh(filename)
+        downloader.assert_not_called()
+
+
 if __name__=="__main__":
     unittest.main()

@@ -41,3 +41,7 @@ __pycache__/
 
 # QMT supplementary cursor, private financial receipts, scheduled opt-in.
 /ParquetLiveSync/work/qmt_extra/
+
+# Keep all local worktrees and root-sibling backups inside this owning project.
+/worktrees/
+/.local/

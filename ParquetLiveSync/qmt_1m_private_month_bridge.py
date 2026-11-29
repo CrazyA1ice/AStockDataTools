@@ -90,6 +90,22 @@ def _add_entry(entries, occupied, expected, code, days, kind, path, receipt_sha,
                         "source_sha256": file_sha})
 
 
+def sealed_calibration_path(stage):
+    """Locate the signed calibration beside the explicit private QMT stage.
+
+    Detached Git worktrees have a different module-relative P.BASE. The
+    caller-supplied SHA-pinned stage, NOT the executing checkout, owns this
+    calibration. load_sealed_context still authenticates its exact digest
+    against plan.json and independently verifies purchased source hashes.
+    """
+    stage = Path(stage)
+    base = stage.parent
+    calibration_dir = base / "calibration"
+    if base.is_symlink() or calibration_dir.is_symlink():
+        raise ValueError("Redirected private QMT calibration directory")
+    return calibration_dir / "latest.json"
+
+
 def load_sealed_context(stage, *, min_daily_stocks=2500):
     """Recover historical DAY stock-days from immutable receipts and pinned SHA.
 
@@ -168,7 +184,7 @@ def load_sealed_context(stage, *, min_daily_stocks=2500):
                        for day, codes in expected.items() for code in codes)}))
     if proof != plan["calendar_sha256"]:
         raise ValueError("Reconstructed historical DAY calendar SHA mismatch")
-    calib = _json(P.BASE / "calibration" / "latest.json")
+    calib = _json(sealed_calibration_path(stage))
     if (calib.get("calibration_passed") is not True
             or not isinstance(calib.get("providers"), dict)
             or len(calib["providers"]) != 3

@@ -60,6 +60,27 @@ def source_path(root, code):
     return existing[0] if existing else choices[0]
 
 
+def _clock_missing_intervals(missing):
+    """Bounded display of missing official-minute LABELS, no market values.
+
+    Split across midday and preserve exact per-interval missing-bar counts.
+    Do not print large lists of potentially private source timestamps.
+    """
+    ranges = []
+    for hour, minute in missing:
+        pos = hour * 60 + minute
+        label = f"{hour:02d}:{minute:02d}"
+        if ranges and pos == ranges[-1]["last_pos"] + 1:
+            ranges[-1]["end"] = label
+            ranges[-1]["count"] += 1
+            ranges[-1]["last_pos"] = pos
+        else:
+            ranges.append({"start": label, "end": label,
+                           "count": 1, "last_pos": pos})
+    return ([{"start": x["start"], "end": x["end"], "count": x["count"]}
+             for x in ranges[:6]], len(ranges))
+
+
 def classify(rows, day):
     """Strict physical 241/240 clock census, not a daily-value admission."""
     selected = [r for r in rows
@@ -68,6 +89,11 @@ def classify(rows, day):
              for r in selected]
     clock = [(stamp.hour, stamp.minute) for stamp in ticks]
     full = sorted(P.GRID)
+    full_set = set(full)
+    observed = set(clock)
+    missing = [stamp for stamp in full if stamp not in observed]
+    missing_examples, missing_interval_total = _clock_missing_intervals(missing)
+    extra = sum(stamp not in full_set for stamp in clock)
     minute_precision = all(stamp.second == 0 and stamp.microsecond == 0
                            for stamp in ticks)
     if not selected:
@@ -81,6 +107,16 @@ def classify(rows, day):
     return {
         "day": day.isoformat(),
         "bars": len(selected),
+        "first_minute_label": (f"{clock[0][0]:02d}:{clock[0][1]:02d}"
+                               if clock else None),
+        "last_minute_label": (f"{clock[-1][0]:02d}:{clock[-1][1]:02d}"
+                              if clock else None),
+        "missing_official_grid_bars": len(missing),
+        "missing_official_grid_intervals": missing_examples,
+        "missing_interval_total": missing_interval_total,
+        "offgrid_bars": extra,
+        "observed_grid_is_strict_suffix": bool(clock) and minute_precision
+            and len(clock) < len(full) and clock == full[len(full)-len(clock):],
         "grid_status": state,
         "separate_0930": state == "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED",
         "date_market_241_admission_certified": False,

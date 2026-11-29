@@ -219,3 +219,18 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 新增 **16 项合成 Git 目录搬迁安全测试**，专测原备份内容保留、两步执行、已知四目录归属、其他项目完全不动、注册工作树、独立仓库、SHA 和碰撞、链接、重复执行、脱敏、嵌套 Git 等。**代码已在 GitHub 本分支提交，仍待真实 Windows 主机运行测试和独立命令执行；不应声称根目录已经清理完毕。**
 
 行情主线仍为 11/13 QMT 原生 241 补源：用户上一批本机实测 20+22=42/42 PASS，继九只已修复之后，\`000002.SZ\`、\`000006.SZ\`、\`000007.SZ\` 三只继续 3/3 成功，累计 **12 / 5,215**（余 **5,203**）；生产月库不写、独立日线/购入 241 校验尚未通过、PR 继续 Draft。
+
+
+## 2026-11-29：用户 Windows 本机根目录 4/4 实际迁移成功，回到原生 QMT 241 恢复证据索引
+
+用户已在固定 SHA \`ad528e9c40d82ec0ec84d4512fa6536d423b9e4c\` 的项目内工作树上实际完成：本项目 \`test_rehome_astockdatatools_root_siblings.py\` 合成 **16/16 PASS**；先运行只读预检，看到明确四个 \`AStockDataTools-*\` 辅助目录，然后 **4/4 全部从 \`D:\ChatGPT\` 根层迁入 \`D:\ChatGPT\AStockDataTools\.local\root-siblings\`**，移动前后每个文件数、字节数和树 SHA-256 完全相同；最终只读复检为 \`root_remaining_known_siblings=[]\`、\`unclassified_root_siblings_not_touched=[]\`、\`already_moved\` 包含全部 4 个，\`deleted_files=0\`、\`unrelated_projects_touched=false\`、\`market_dat_or_legacy_month_written=false\`。**AStockDataTools 这组四个根目录整理工作已在用户 Windows 实机完成**，不要再次跨项目扩大清理范围。
+
+行情主线继续：此前 QMT 11 月 13 日补源前三锚点 3/3、六只特殊 6/6、账本下一批三只 \`000002.SZ\`、\`000006.SZ\`、\`000007.SZ\` 3/3 全部真实恢复，累计 **12/5,215**，剩余 5,203 不完整股票日；上一批 42/42 Windows 合成安全测试 PASS，正式 Parquet/H5 一直未授权修改。
+
+**本轮 GitHub 新增恢复证据的基础能力（尚待 Windows 运行）**：
+- 修复 \`verify_qmt_paid241_nov13_private_candidate_readonly.verify(..., allowlist=...)\`，保留独立 CLI 默认仅九只安全白名单，允许**先由独立的 2026-11 旧月 ledger SHA 和 5,215 个旧 240 股票日身份验证后**，为批量恢复的 \`000002.SZ\`、\`000006.SZ\`、\`000007.SZ\` 以及后续普通股票指定只读单股白名单进行 SHA/241 六字段复核，禁止借此放开历史下载入口。
+- 新增 \`qmt_paid241_nov13_private_recovery_index.py\`，默认只读，严格使用原月 SHA 绑定的旧账本做身份集合检查；在当前**项目内私有** \`qmt_paid241_nov13_api_refetch\` 目录中枚举真正存在的原 DAT 唯一 SHA 预镜像、单个 SHA 绑定的 241 JSONL 私有候选、当前物理 QMT DAT，并对每股用 \`V.verify\` 复核完整 241 网格与六字段。发生遗失/重复备份、候选 SHA 错误、非法股票、物理 DAT 已改变且与候选不一致、旧账本被改写时立即拒绝；不碰原 DAT 备份及正式行情库。
+- 默认只打印恢复索引，不写任何文件、不下载 QMT 历史。可选 \`--write-index\` 仅在**私有 \`work/recovery-index\`** 下独占创建一份内容 SHA 标记 JSON 回执，禁止覆盖；绝不把所有原始 OHLCVA 数据写到 GitHub。需明确说明此索引是当时**当前 DAT ↔ 私有候选**的 SHA 值认证，**不能自动声称当前 DAT SHA 等于当初两路径 QMT API 下载后的 SHA**，更不能声称获得官方 DAY/购买源 241 认证。
+- 扩展 triple-SHA 测试新增 **1 项**（现 13）；新增私有索引的 **20 项**合成测试，覆盖只读默认、ledger 身份约束、原 DAT/候选/备份缺失或污染、文件名 SHA 对账、复跑拒绝覆盖、连接点、错误脱敏和新股票正常授权。**21 项新测试仅提交，尚待 Windows 实测**；上一轮已运行的 42 项不可冒充此次新测试通过。
+
+正式 240→241 切换仍为 \`false\`，PR #297 保持 Open Draft，无 GitHub Actions，未自动启动下一组 QMT 历史下载。

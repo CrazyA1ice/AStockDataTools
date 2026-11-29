@@ -197,5 +197,33 @@ class QMTRefetchEvidenceTests(unittest.TestCase):
             self.check(candidate_sha=other["sha256"])
 
 
+    def test_13_regular_recovered_code_requires_explicit_ledger_allowlist(self):
+        previous = self.code
+        self.code = "000002.SZ"
+        self.source.parent.mkdir(parents=True, exist_ok=True)
+        new_source = self.dat/"SZ"/"60"/"000002.DAT"
+        new_source.parent.mkdir(parents=True)
+        self.source.rename(new_source)
+        self.source = new_source
+        (self.work/previous.replace(".", "_")).rename(
+            self.work/self.code.replace(".", "_"))
+        self.rows = fixture_rows(self.code)
+        receipt = Q.write_private(self.work/"candidates", self.code,
+                                  self.rows, R.DAY, R.DAY)
+        with self.assertRaisesRegex(ValueError, "REFETCH_CODES_NOT_ALLOWLISTED"):
+            M.verify(self.dat, self.work, self.code,
+                     before_sha=self.old_sha, after_sha=self.new_sha,
+                     candidate_sha=receipt["sha256"],
+                     reader=FakeSDK(self, self.rows), emit=lambda _:None)
+        status = M.verify(self.dat, self.work, self.code,
+                          before_sha=self.old_sha, after_sha=self.new_sha,
+                          candidate_sha=receipt["sha256"],
+                          allowlist=(self.code,),
+                          reader=FakeSDK(self, self.rows), emit=lambda _:None)
+        self.assertEqual(status["native_241_bar_count"], 241)
+        self.assertFalse(status["purchased_241_semantics_verified"])
+        self.assertFalse(status["QMT_history_download_called"])
+
+
 if __name__ == "__main__":
     unittest.main()

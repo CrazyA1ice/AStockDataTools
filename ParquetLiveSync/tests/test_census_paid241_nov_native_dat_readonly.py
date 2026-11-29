@@ -128,7 +128,6 @@ class NativeBatchTests(unittest.TestCase):
             M._source_inventory(self.root)
 
     def test_08_missing_one_min_folder_is_hard_failure(self):
-        (self.root / "SZ" / "60").rmdir() if False else None
         empty = self.root / "SZ" / "60"
         for file in empty.iterdir():
             file.unlink()

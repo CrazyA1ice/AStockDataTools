@@ -334,5 +334,49 @@ class LegacyStockDayTests(unittest.TestCase):
                     self.home, self.ws, self.month_sha)
 
 
+    def test_25_non_suffix_partial_nov13_is_named_not_hidden_in_total(self):
+        part = self._result("NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED")
+        part["days"][0].update({
+            "bars": 200, "observed_grid_is_strict_suffix": False,
+            "first_minute_label": "09:31", "last_minute_label": "15:00",
+            "missing_official_grid_bars": 41,
+            "missing_official_grid_intervals": [
+                {"start": "09:30", "end": "09:30", "count": 1}],
+            "offgrid_bars": 0,
+        })
+        report = self._report({"600000.SH": part})
+        day = report["per_date"]["2026-11-13"]
+        self.assertEqual(day["legacy_nov13_non_suffix_partial_count"], 1)
+        self.assertEqual(day["legacy_stockdays_with_169_strict_suffix"], 0)
+        self.assertEqual(len(day["legacy_nov13_non_suffix_partial_examples"]), 1)
+        witness = day["legacy_nov13_non_suffix_partial_examples"][0]
+        self.assertEqual(witness["stock"], "600000.SH")
+        self.assertEqual(witness["bars"], 200)
+        self.assertEqual(witness["first_minute_label"], "09:31")
+        self.assertNotIn("open", witness)
+        self.assertNotIn("volume", witness)
+        self.assertNotIn("amount", witness)
+        self.assertFalse(report["legacy_month_replacement_authorized"])
+
+    def test_26_known_169_suffix_not_mistaken_for_anomalous_stock(self):
+        result = self._result("NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED")
+        report = self._report({"600000.SH": result})
+        d = report["per_date"]["2026-11-13"]
+        self.assertEqual(d["legacy_stockdays_with_169_strict_suffix"], 1)
+        self.assertEqual(d["legacy_nov13_non_suffix_partial_count"], 0)
+        self.assertEqual(d["legacy_nov13_non_suffix_partial_examples"], [])
+        self.assertEqual(
+            report["per_date"]["2026-11-16"]["legacy_nov13_non_suffix_partial_count"],
+            0)
+
+    def test_27_non_suffix_diagnostic_never_promotes_241_coverage(self):
+        part = self._result("NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED")
+        part["days"][0]["observed_grid_is_strict_suffix"] = False
+        report = self._report({"600000.SH": part})
+        self.assertEqual(report["legacy_stockdays_with_exact_native_241_grid_only"], 0)
+        self.assertEqual(report["legacy_stockdays_not_yet_native_241"], 9)
+        self.assertFalse(report["purchased_241_semantics_verified"])
+
+
 if __name__=="__main__":
     unittest.main()

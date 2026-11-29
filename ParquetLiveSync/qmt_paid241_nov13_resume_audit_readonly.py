@@ -191,6 +191,9 @@ def audit(root, workspace, datadir, work, *, reader=None, next_count=3,
         "market_files_written": False,
         "legacy_month_replacement_authorized": False,
     }
+    # Validate the assembled read-only receipt BEFORE printing it, not
+    # only when the caller elects to save a project-private checkpoint.
+    validate_receipt_structure(report)
     emit("QMT_NOV13_RESUME_AUDIT=" + json.dumps(report, sort_keys=True))
     return report
 

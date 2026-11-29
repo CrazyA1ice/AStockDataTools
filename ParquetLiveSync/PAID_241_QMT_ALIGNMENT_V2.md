@@ -263,3 +263,15 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 - 断点测试增加 **11 项**，从 22 增至 33；总专项 **13+20+33=66** 计划在用户 Windows 实测。新增覆盖完全匹配、DAT SHA 漂移、已恢复候选 SHA 漂移、失败隔离、旧月 SHA 拒绝、扫描上限不匹配、未选满三只时不可宣称就绪、旧文件篡改、无文件写入、CLI 路由与**禁止历史重取 API**。
 
 严格限定在 \`CrazyA1ice/AStockDataTools\`，PR #297 仍 Open Draft；没有跨项目目录操作、没有 GitHub Actions、没有自动改写 Parquet/H5、没有启动下三只 QMT 缓存下载、没有本次所新增测试的实机通过声明。
+
+
+## 2026-11-29：从 SHA-检查点实时重核绑定下一批 3 只股票的受控原生 241 重取
+
+在用户实机 55/55 合成测试通过、12/12 恢复候选 DAT 验证、\`nov13-resume-32297cdfbf8e87474aa0ab45454240cde4087953d20b40fd85f374f1839e88d2.json\` 已独占保存并 SHA 验证的基础上，**仅行情工具**进一步实现受控下一批：
+
+1. \`qmt_paid241_nov13_resume_audit_readonly.py\` 新增 \`--verify-checkpoint-fresh 原文件名\`，先读出原只读检查点的 SHA、验证原月 240 ledger SHA 未变，对全部 12 条 preimage/candidate/当前 QMT DAT 241 原始六字段重新逐只现场核验，并重采样当时下一批最多三只股票 DAT SHA 和 169 suffix。必须整个当前 JSON 报告和原检查点逐字段完全相同且无隔离异常、足额三只，才返回 \`PRIVATE_CHECKPOINT_MATCHES_FRESH_READONLY_AUDIT\`。该结果仅证明瞬时匹配，不是 QMT 下载授权。
+2. 新增 \`qmt_paid241_nov13_checkpoint_batch_guarded.py\` 独立受控入口。默认无下载：调用上一条**实时**核对，且重新调用原 \`qmt_paid241_nov13_ledger_batch_guarded.plan\`，必须**顺序及 SHA 完全一致**。本次预期精确为 \`000008.SZ\`（\`3e7a9f2e9cb43a8bb516fce535310a83ed9e91f9f530dde234a084b815b568fb\`）、\`000009.SZ\`（\`e6a1ad2f84e453448e19eef91163ec96bd34d2492659d7f354c3503144c0576d\`）、\`000010.SZ\`（\`16e278c0592ec6a0847671acd9a63a3671cbd7bc8a8031b417d28c0ada3039f5\`），原 DAT 均严格 169 根 suffix、缺 09:30–10:41 的 72 根。
+3. 仅在用户实际调用此新入口时显式给出**两个** \`--download\`、\`--allow-qmt-cache-mutation\` 开关，才会再交给原 \`B.run\`，随后原 \`F.run\` 会重新二次 SHA-pinned DAT 预检并独占备份三只原 DAT，调用 SDK 只更新真实 QMT cache 和项目内私有候选；不写旧 240 月账本、正式 Parquet/H5，不制造缺失的 09:30 盘前记录，不覆盖先前备份。受控 API 真实重取后再次使用 \`C.audit\` 验证之前恢复数 +3 且每只新候选真实 241 数据完整，同时确保零失败隔离，才报告 \`BOUND_THREE_PRIVATE_API_RECOVERY_VERIFIED\`。任何半途中断必须人工审阅原始私有 preimage，不会自动重试。
+4. **新的项目内代码新增合成测试 11+18=29 项**，旧专项 13+20+22 项加新增 29 共计 **84 项**，截至提交时只知道上一轮 owner Windows **55/55 通过**，本次新增 29 项**尚未实机运行**；不能声称已补源到 15 只。保存的旧检查点在任何成功重取后必然过期，要重新只读审计并单独独占生成新检查点。用户可先只跑这 84 项测试以及两个入口默认只读的检查，之后再执行独立的双重授权最多三只试点。
+
+只在 \`CrazyA1ice/AStockDataTools\`、\`D:\ChatGPT\AStockDataTools\` 原项目内操作；不创建根目录辅助工作树，不碰其他 Git 仓库，不触发 Actions、不自动合并 PR #297，未达到独立官方 DAY/购买版 241 认证前不允许生产 240→241 月库切换。

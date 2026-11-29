@@ -307,5 +307,71 @@ class NineDayNativeLocalTests(unittest.TestCase):
         self.assertEqual(trace["anchor_index"], 1)
 
 
+    def test_21_169_native_suffix_pinpoints_exact_72_missing_opening_bars(self):
+        source = raw(self.day)
+        self.assertEqual(len(source), 241)
+        self.execute(source[72:])
+        entry = json.loads(self.captured[0].split("=", 1)[1])["dates"][0]
+        self.assertEqual(entry["bars"], 169)
+        self.assertEqual(entry["first_minute_label"], "10:42")
+        self.assertEqual(entry["last_minute_label"], "15:00")
+        self.assertEqual(entry["missing_official_grid_bars"], 72)
+        self.assertEqual(entry["missing_official_grid_intervals"],
+                         [{"start": "09:30", "end": "10:41", "count": 72}])
+        self.assertTrue(entry["observed_grid_is_strict_suffix"])
+        self.assertFalse(entry["date_market_241_admission_certified"])
+
+    def test_22_169_native_prefix_does_not_pass_suffix_truncation_check(self):
+        self.execute(raw(self.day)[:169])
+        entry = json.loads(self.captured[0].split("=", 1)[1])["dates"][0]
+        self.assertEqual(entry["bars"], 169)
+        self.assertEqual(entry["missing_official_grid_bars"], 72)
+        self.assertFalse(entry["observed_grid_is_strict_suffix"])
+        self.assertFalse(entry["date_market_241_admission_certified"])
+
+    def test_23_missing_bars_on_both_sides_of_lunch_are_separate_intervals(self):
+        sample = raw(self.day)
+        selected = [r for r in sample
+                    if datetime.fromtimestamp(r["ts"] / 1000, N.CN).strftime(
+                        "%H:%M") not in ("11:30", "13:01")]
+        self.execute(selected)
+        entry = json.loads(self.captured[0].split("=", 1)[1])["dates"][0]
+        self.assertEqual(entry["missing_official_grid_intervals"],
+                         [{"start": "11:30", "end": "11:30", "count": 1},
+                          {"start": "13:01", "end": "13:01", "count": 1}])
+        self.assertEqual(entry["missing_interval_total"], 2)
+        self.assertFalse(entry["observed_grid_is_strict_suffix"])
+
+    def test_24_full_day_has_no_missing_or_offgrid_labels(self):
+        self.execute(raw(self.day))
+        entry = json.loads(self.captured[0].split("=", 1)[1])["dates"][0]
+        self.assertEqual(entry["first_minute_label"], "09:30")
+        self.assertEqual(entry["last_minute_label"], "15:00")
+        self.assertEqual(entry["missing_official_grid_bars"], 0)
+        self.assertEqual(entry["missing_official_grid_intervals"], [])
+        self.assertEqual(entry["offgrid_bars"], 0)
+        self.assertFalse(entry["observed_grid_is_strict_suffix"])
+
+    def test_25_empty_day_expresses_both_sessions_as_missing_but_not_truncated(self):
+        self.execute([])
+        entry = json.loads(self.captured[0].split("=", 1)[1])["dates"][0]
+        self.assertEqual(entry["missing_official_grid_bars"], 241)
+        self.assertEqual(entry["missing_interval_total"], 2)
+        self.assertIsNone(entry["first_minute_label"])
+        self.assertIsNone(entry["last_minute_label"])
+        self.assertFalse(entry["observed_grid_is_strict_suffix"])
+
+    def test_26_extra_offgrid_minute_does_not_claim_valid_241(self):
+        source = raw(self.day)
+        extra = dict(source[0])
+        extra["ts"] -= 60_000
+        self.execute([extra] + source)
+        entry = json.loads(self.captured[0].split("=", 1)[1])["dates"][0]
+        self.assertEqual(entry["offgrid_bars"], 1)
+        self.assertEqual(entry["grid_status"],
+                         "NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED")
+        self.assertFalse(entry["date_market_241_admission_certified"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -126,9 +126,19 @@ def save_checkpoint(work, report):
     """Immutable project-private JSON; unchanged replay fails closed."""
     root = Path(work)
     I._private_dir(root)
-    require(report.get("format") == FORMAT and
-            report.get("saved_checkpoint_is_never_download_authorization") is True
-            and report.get("market_files_written") is False,
+    # Never place generated files directly under D:\ChatGPT or another
+    # project's root. The ordinary private QMT workspace is project-owned.
+    require(root.name == "qmt_paid241_nov13_api_refetch"
+            and root.parent.name == "work"
+            and root.parent.parent.name == "ParquetLiveSync"
+            and any(parent.name == "AStockDataTools" for parent in root.parents),
+            "RESUME_CHECKPOINT_NOT_PROJECT_LOCAL")
+    require(report.get("format") == FORMAT
+            and report.get("old_240_month_sha256") == B.MONTH_SHA
+            and report.get("saved_checkpoint_is_never_download_authorization") is True
+            and report.get("QMT_history_download_called") is False
+            and report.get("market_files_written") is False
+            and report.get("legacy_month_replacement_authorized") is False,
             "RESUME_CHECKPOINT_REPORT_INVALID")
     folder = root / "batch-plans"
     F._no_symlink_parents(folder)
@@ -211,6 +221,7 @@ def main(argv=None):
             "RESUME_CANDIDATE_NAME_UNEXPECTED",
             "RESUME_CANDIDATE_WITHOUT_PREIMAGE",
             "RESUME_CHECKPOINT_REPORT_INVALID",
+            "RESUME_CHECKPOINT_NOT_PROJECT_LOCAL",
             "RESUME_CHECKPOINT_ALREADY_EXISTS",
             "RESUME_CHECKPOINT_WRITE_SHA_MISMATCH",
             "RESUME_CHECKPOINT_NAME_UNSAFE",

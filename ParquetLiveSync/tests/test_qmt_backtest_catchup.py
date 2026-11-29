@@ -342,5 +342,52 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(len(list((self.work / "coverage").glob("batch-*.json"))), 0)
 
 
+    def test_23_readonly_pinned_status_reports_verified_progress(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", return_value={
+                 "accepted_shards": 1, "empty_shards": 0,
+                 "review_shards": 0}), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH",
+                              "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            C.run(self.root, self.work, self.start, self.end,
+                  action="recover", reader=SDK(["600000.SH"]), minimum=1,
+                  emit=lambda _: None)
+            status = C.run(self.root, self.work, self.start, self.end,
+                           action="status", use_pinned_plan=True,
+                           expected_plan_sha=sha, minimum=1,
+                           emit=lambda _: None)
+        self.assertEqual(status["total_batches"], 1)
+        self.assertEqual(status["completed_batches_verified"], 1)
+        self.assertEqual(status["remaining_batches"], 0)
+        self.assertIsNone(status["next_unfinished_batch_index"])
+        self.assertEqual(status["verified_native_1m_stockdays"], 2)
+        self.assertEqual(status["verified_independent_qmt_1d_stockdays"], 1)
+        self.assertEqual(status["qmt_1d_gap_stockdays_in_completed_batches"], 1)
+        self.assertFalse(status["qmt_history_download_called"])
+
+    def test_24_readonly_status_requires_immutable_plan(self):
+        with self.assertRaisesRegex(ValueError, "CATCHUP_STATUS_REQUIRES_PINNED_PLAN"):
+            C.run(self.root, self.work, self.start, self.end,
+                  action="status", reader=SDK(["600000.SH"]), minimum=1,
+                  emit=lambda _: None)
+
+    def test_25_pinned_status_with_no_completed_batches_reports_zero(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        C._save_plan(self.work, plan, sha)
+        status = C.run(self.root, self.work, self.start, self.end,
+                       action="status", use_pinned_plan=True,
+                       expected_plan_sha=sha, minimum=1,
+                       emit=lambda _: None)
+        self.assertEqual(status["completed_batches_verified"], 0)
+        self.assertEqual(status["next_unfinished_batch_index"], 0)
+        self.assertEqual(status["remaining_batches"], 1)
+        self.assertFalse(status["qmt_history_download_called"])
+
+
 if __name__ == "__main__":
     unittest.main()

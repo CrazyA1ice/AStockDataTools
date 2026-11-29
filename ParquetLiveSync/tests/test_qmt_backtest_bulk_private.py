@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Synthetic, strictly offline gates for the new QMT bulk backtest intake."""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone, timedelta
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import qmt_backtest_bulk_private as B
+
+
+def bars(day, *, count=241):
+    clock = sorted(B.GRID)[:count]
+    return [
+        {"datetime_cn": datetime(day.year, day.month, day.day, h, m,
+                                 tzinfo=B.CN).isoformat(),
+         "open": 10.0, "high": 10.1, "low": 9.9, "close": 10.0,
+         "volume": 100.0, "amount": 1000.0}
+        for h, m in clock
+    ]
+
+
+class Frame:
+    def __init__(self, rows):
+        self.rows = rows
+        self.columns = ["time", *B.FIELDS]
+
+    def iterrows(self):
+        return iter(enumerate(self.rows))
+
+
+class BatchTests(unittest.TestCase):
+    def setUp(self):
+        self.day = date(2026, 11, 13)
+        self.old = date(2026, 10, 14)
+        self.end = date(2026, 11, 13)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = (Path(self.tmp.name) / "AStockDataTools" / "ParquetLiveSync"
+                     / "work" / "qmt_backtest_bulk")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_01_grid_is_exactly_241(self):
+        self.assertEqual(len(B.GRID), 241)
+        self.assertIn((9, 30), B.GRID)
+        self.assertIn((15, 0), B.GRID)
+        self.assertNotIn((13, 0), B.GRID)
+
+    def test_02_shszbj_normalization(self):
+        self.assertEqual(B.normal_stock("sh600000"), "600000.SH")
+        self.assertEqual(B.normal_stock("000001.sz"), "000001.SZ")
+        self.assertEqual(B.normal_stock("bj920021"), "920021.BJ")
+
+    def test_03_stock_bad_code_rejected(self):
+        for code in ("xyz", "SH00001", "00001.SZ", "../foo", "600000.HK"):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                B.normal_stock(code)
+
+    def test_04_stock_count_limit(self):
+        with self.assertRaisesRegex(ValueError, "BULK_BATCH"):
+            B.stock_list([f"{i:06}.SZ" for i in range(21)])
+
+    def test_05_stock_duplicate_rejected(self):
+        with self.assertRaisesRegex(ValueError, "BULK_STOCK_DUPLICATE"):
+            B.stock_list(["000001.SZ", "sz000001"])
+
+    def test_06_weekend_closure(self):
+        now = datetime(2026, 11, 29, 20, 0, tzinfo=B.CN)
+        self.assertEqual(B.last_closed_day(now), date(2026, 11, 27))
+
+    def test_07_not_closed_window_rejected(self):
+        now = datetime(2026, 11, 27, 10, 0, tzinfo=B.CN)
+        with self.assertRaisesRegex(ValueError, "BULK_WINDOW"):
+            B.requested_window(self.old, date(2026, 11, 27), now)
+
+    def test_08_window_too_long_rejected(self):
+        with self.assertRaisesRegex(ValueError, "BULK_WINDOW"):
+            B.requested_window(self.old, date(2026, 11, 27))
+
+    def test_09_small_window_valid(self):
+        self.assertEqual(B.requested_window(date(2026, 11, 9), self.end)[1], self.end)
+
+    def test_10_private_work_valid(self):
+        self.assertEqual(B.check_work(self.work), self.work)
+
+    def test_11_private_work_outside_denied(self):
+        with self.assertRaisesRegex(ValueError, "BULK_WORK_MUST"):
+            B.check_work(Path(self.tmp.name) / "another" / "work" / "qmt_backtest_bulk")
+
+    def test_12_exact_native_241(self):
+        full, bad = B.eligible_minute_days(bars(self.day), [self.day])
+        self.assertEqual(len(full[self.day]), 241)
+        self.assertEqual(bad, {})
+
+    def test_13_partial_169_is_not_fabricated(self):
+        full, bad = B.eligible_minute_days(bars(self.day, count=169), [self.day])
+        self.assertEqual(full, {})
+        self.assertEqual(bad[str(self.day)], "NATIVE_241_GRID_INCOMPLETE")
+
+    def test_14_empty_minute_day_explicit(self):
+        full, bad = B.eligible_minute_days([], [self.day])
+        self.assertEqual(full, {})
+        self.assertEqual(bad[str(self.day)], "NO_MINUTE_DATA")
+
+    def test_15_unpaired_amount_rejected(self):
+        source = bars(self.day)
+        source[0]["amount"] = 0
+        full, bad = B.eligible_minute_days(source, [self.day])
+        self.assertEqual(full, {})
+        self.assertEqual(bad[str(self.day)], "NATIVE_OHLCVA_INVALID")
+
+    def test_16_negative_high_rejected(self):
+        source = bars(self.day)
+        source[4]["high"] = 1
+        _, bad = B.eligible_minute_days(source, [self.day])
+        self.assertEqual(bad[str(self.day)], "NATIVE_OHLCVA_INVALID")
+
+    def test_17_outside_calendar_rejected(self):
+        with self.assertRaisesRegex(ValueError, "BULK_MINUTE_OUTSIDE"):
+            B.eligible_minute_days(bars(self.day), [date(2026, 11, 12)])
+
+    def test_18_minute_native_canonical_schema(self):
+        rows = B.minute_records({self.day: bars(self.day)}, "600000.SH")
+        self.assertEqual(len(rows), 241)
+        self.assertEqual(rows[0]["symbol"], "SH600000")
+        self.assertEqual(set(rows[0]), {"ts", "symbol", *B.FIELDS})
+
+    def test_19_daily_valid(self):
+        source = Frame([{"time": "2026-11-13 00:00:00",
+                         "open": 10, "high": 11, "low": 9,
+                         "close": 10, "volume": 100, "amount": 200}])
+        good, bad = B.normalize_daily(source, "600000.SH", [self.day])
+        self.assertEqual(bad, {})
+        self.assertEqual(good[self.day]["symbol"], "SH600000")
+        self.assertEqual(good[self.day]["ts"], int(datetime(2026, 11, 13, tzinfo=B.CN).timestamp()*1000))
+
+    def test_20_daily_missing_no_fake_bar(self):
+        good, bad = B.normalize_daily(None, "600000.SH", [self.day])
+        self.assertEqual(good, {})
+        self.assertEqual(bad[str(self.day)], "NO_DAILY_DATA")
+
+    def test_21_calendar_yyyymmdd(self):
+        self.assertEqual(B.parse_calendar(["20261113"], self.day, self.day), [self.day])
+
+    def test_22_calendar_weekend_rejected(self):
+        with self.assertRaisesRegex(ValueError, "BULK_QMT_CALENDAR"):
+            B.parse_calendar(["20261114"], self.day, date(2026, 11, 14))
+
+    def test_23_download_denied_without_both_flags(self):
+        with self.assertRaisesRegex(ValueError, "BULK_STAGE_REQUIRES_DOWNLOAD_AUTH"):
+            B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                  ["600000.SH"], action="stage", download=False)
+
+    def test_24_plan_does_not_call_qmt(self):
+        with patch.object(B, "plan_purchased", return_value={"schema": "ok"}):
+            outcome = B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                            ["600000.SH"], action="plan")
+        self.assertEqual(outcome["status"], "BULK_PLAN_READONLY")
+        self.assertFalse(outcome["QMT_history_download_called"])
+
+    def test_25_no_download_on_flag_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "BULK_DOWNLOAD_TWO_FLAGS_REQUIRED"):
+            B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                  ["600000.SH"], action="stage", download=True,
+                  allow_cache_mutation=False)
+
+    def test_26_read_qmt_unfilled_none(self):
+        class SDK:
+            def get_market_data_ex(self, **kwargs):
+                self.args = kwargs
+                return {}
+        sdk = SDK()
+        B.read_qmt(sdk, ["600000.SH"], "1m", self.day, self.day)
+        self.assertEqual(sdk.args["fill_data"], False)
+        self.assertEqual(sdk.args["dividend_type"], "none")
+
+    def test_27_stage_batch_uses_two_periods_and_is_private(self):
+        class SDK:
+            def __init__(self):
+                self.calls = []
+            def get_trading_dates(self, *args, **kwargs):
+                return ["20261113"]
+            def download_history_data2(self, codes, **kwargs):
+                self.calls.append((codes, kwargs["period"]))
+        sdk = SDK()
+        with patch.object(B, "read_qmt", return_value={}), \
+             patch.object(B, "save_private", return_value={"status": "NO_QUALIFIED_ROWS"}):
+            outcome = B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                            ["600000.SH"], action="stage", download=True,
+                            allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
+        self.assertEqual(len(sdk.calls), 2)
+        self.assertEqual({p for _, p in sdk.calls}, {"1m", "1d"})
+        self.assertEqual(outcome["accepted_shards"], 0)
+        self.assertFalse(outcome["market_files_written"])
+        self.assertFalse(outcome["purchased_units_certified"])
+
+    def test_28_receipt_exclusive_never_overwritten(self):
+        work = B.check_work(self.work)
+        work.mkdir(parents=True)
+        path = work / "receipt.json"
+        B._write_once(path, b"first")
+        with self.assertRaisesRegex(ValueError, "BULK_EXISTING_FILE_REVIEW"):
+            B._write_once(path, b"second")
+        self.assertEqual(path.read_bytes(), b"first")
+
+
+if __name__ == "__main__":
+    unittest.main()

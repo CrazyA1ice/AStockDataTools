@@ -234,3 +234,16 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 - 扩展 triple-SHA 测试新增 **1 项**（现 13）；新增私有索引的 **20 项**合成测试，覆盖只读默认、ledger 身份约束、原 DAT/候选/备份缺失或污染、文件名 SHA 对账、复跑拒绝覆盖、连接点、错误脱敏和新股票正常授权。**21 项新测试仅提交，尚待 Windows 实测**；上一轮已运行的 42 项不可冒充此次新测试通过。
 
 正式 240→241 切换仍为 \`false\`，PR #297 保持 Open Draft，无 GitHub Actions，未自动启动下一组 QMT 历史下载。
+
+
+## 2026-11-29：12/12 私有恢复索引 Windows 只读实测，新增中断隔离与项目内 SHA 检查点
+
+用户 Windows 在固定 SHA \`00cfd7fc62ceaf335608c07efad0219bf5e9fba4\` 上实际通过三重 SHA 复核 **13/13** 和私有恢复索引专项 **20/20**，总计 **33/33 合成测试 PASS**；随后连接 QMT 本地 \`xtdata\`，从原 \`606a5773f5d2298b1928016d6d599953c4ed6ce9a191feb5586453bcc5bba83d\` 的旧月、5,215 旧股票日账本中真实只读重核 **12/12** 私有补源股票日，每一份 DAT preimage SHA、候选 JSONL SHA、当前物理 DAT 241 网格和六字段均通过。实测 \`recovered_private_stockdays=12\`、\`remaining_original_stockdays_by_count_only=5203\`、\`QMT_history_download_called=false\`、\`QMT_cache_modified_by_this_process=false\`、\`market_files_written=false\`，尚未写持久索引、也没有调用新的历史下载。注意索引显示 \`current_cache_not_original_log_sha_pinned=true\`：只证明**当前** QMT DAT 与私有候选，非历史 API 回执 SHA 再验证，亦非独立官方 DAY 或购买版 241 认证。
+
+新 GitHub 代码：\`qmt_paid241_nov13_resume_audit_readonly.py\`，在**项目内既有私有目录**上默认只读地复核旧月账本 + 私有备份目录 + 候选 + 当前 DAT。对于备份存在但候选不完整、DAT 被改变、SDK 报错等**已尝试股票**，仅输出 \`isolated_for_manual_review\` 和异常代码，**始终排除后续可选下载集合，绝不删除备份、自动重下载或从 169 合成缺失的 72 根**。其他未尝试的股票最多扫描 250 个（默认 100），以严格 SHA+169 后缀时钟检查寻找下一批最多三只；检查点仅是受控批次的**当前只读候选计划**。存在任何隔离异常时 \`next_batch_ready_for_separate_authorization=false\`，即使别的三只可选也不会自动放行。缺少原私有备份但 DAT 恰好已 241 的股票属于 \`already_exact_241_no_private_provenance_skipped\`，不是已认证恢复。
+
+可选 \`--save-checkpoint\` 只会在 \`D:\ChatGPT\AStockDataTools\ParquetLiveSync\work\qmt_paid241_nov13_api_refetch\batch-plans\` 独占创建内容 SHA 固定的 JSON，文件 SHA 前后校验、已存在则拒绝覆盖；**不允许**把该目录写在 \`D:\ChatGPT\` 根、其他项目，或让回执自称下载、写入市场文件。可选 \`--check-checkpoint <文件名>\` 只复验原 SHA 和内容安全标记，返回 \`original_DAT_plan_freshness_recheck_required=true\`，**不是新的下载授权，也不能绕过下一次 API SDK 所需的原 DAT SHA 和月账本 SHA 复查**。本工具没有 \`--download\` 开关，没有调用 \`download_history_data\`，不能执行 QMT 下载或修改正式 240 月库。
+
+新增 **22 项合成测试**，覆盖默认绝对只读、真实原账本约束、严格跳过原九只和已有私有备份股票、逐股单独隔离异常、不泄漏私有路径、可选三只、扫描限制、候选孤儿拒绝、保存前后 SHA、独占创建、目录跨项目禁止、回执不可能代表下载授权、检查点字节漂移和目录链接等。**截至 GitHub 提交时，这 22 项尚未在用户 Windows 执行**；不能把旧 33 项测试或 12 只恢复的用户实测结果当成这 22 项新测试已过。
+
+下一步只运行该新模块 **22 项测试 + 完整只读审计**，观察 \`verified_recovered_count=12\`、\`isolated_for_manual_review_count=0\` 与仅三只下一批清单；如确认输出无异常，可以另行显式生成项目内不可覆盖的检查点，之后再审查后续三只受控 SDK 下载策略。禁止自动或大规模启动剩余 5,203 只的历史下载。

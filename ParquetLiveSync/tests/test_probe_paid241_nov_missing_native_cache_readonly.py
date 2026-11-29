@@ -217,5 +217,92 @@ class NineDayNativeLocalTests(unittest.TestCase):
                          "QMT_NATIVE_READONLY_UNKNOWN_ERROR_REVIEW_REQUIRED")
 
 
+    def test_15_generic_sdk_exception_is_not_missing_native_rows(self):
+        trace = {}
+        logs = []
+        result = M.run(self.root, codes=(self.code,), days=(self.day,),
+                       reader=lambda **_: (_ for _ in ()).throw(
+                           Exception("private C:/secret/vendor.log")),
+                       emit=logs.append, diagnostic=trace)
+        record = json.loads(logs[0].split("=", 1)[1])
+        self.assertEqual(record["status"],
+                         "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED")
+        self.assertEqual(record["dates"], [])
+        self.assertEqual(trace["failed_stage"], "REPORT_OUTPUT")
+        self.assertEqual(trace["anchor_index"], 1)
+        self.assertNotIn("secret", "".join(logs))
+        self.assertFalse(result["migration_apply_authorized"])
+
+    def test_16_generic_xtquant_import_exception_is_safe_classified(self):
+        original_import = __import__
+        def fail_vendor_import(name, *args, **kwargs):
+            if name == "xtquant":
+                raise Exception("private C:/secrets/xtquant-dll")
+            return original_import(name, *args, **kwargs)
+        trace = {}
+        with patch("builtins.__import__", side_effect=fail_vendor_import):
+            with self.assertRaisesRegex(
+                    ValueError, "QMT_NATIVE_READONLY_XTQUANT_IMPORT_FAILED"):
+                M.run(self.root, codes=(self.code,), days=(self.day,),
+                      diagnostic=trace, emit=lambda _: None)
+        self.assertEqual(trace["failed_stage"], "XTQUANT_IMPORT")
+        self.assertEqual(trace["anchor_index"], 0)
+        self.assertEqual(M.safe_error(ValueError(
+            "QMT_NATIVE_READONLY_XTQUANT_IMPORT_FAILED")),
+            "QMT_NATIVE_READONLY_XTQUANT_IMPORT_FAILED")
+
+    def test_17_generic_pre_read_fingerprint_exception_gets_sha_phase(self):
+        trace = {}
+        with patch.object(M.N, "fingerprint",
+                          side_effect=Exception("C:/private/reader-cache")):
+            with self.assertRaisesRegex(Exception, "reader-cache"):
+                M.run(self.root, codes=(self.code,), days=(self.day,),
+                      reader=self.read(raw(self.day)),
+                      diagnostic=trace, emit=lambda _: None)
+        self.assertEqual(trace["failed_stage"], "SOURCE_SHA_BEFORE")
+        self.assertEqual(trace["anchor_index"], 1)
+
+    def test_18_generic_post_read_fingerprint_exception_gets_sha_phase(self):
+        trace = {}
+        real = N.fingerprint(self.source)
+        with patch.object(M.N, "fingerprint",
+                          side_effect=[real, Exception("private posthash")]):
+            with self.assertRaisesRegex(Exception, "posthash"):
+                M.run(self.root, codes=(self.code,), days=(self.day,),
+                      reader=self.read(raw(self.day)),
+                      diagnostic=trace, emit=lambda _: None)
+        self.assertEqual(trace["failed_stage"], "SOURCE_SHA_AFTER")
+
+    def test_19_input_failure_diagnostic_not_leak_paths_or_prices(self):
+        output = StringIO()
+        private_path = "C:/private/qmt/600000.SH_10.5"
+        def fault(root, *, diagnostic):
+            diagnostic["failed_stage"] = "SOURCE_SHA_BEFORE"
+            diagnostic["anchor_index"] = 2
+            raise Exception(private_path)
+        with patch.object(M, "run", side_effect=fault):
+            with redirect_stdout(output):
+                rc = M.main(["--data-dir", "C:/private/qmt"])
+        info = json.loads(output.getvalue())
+        self.assertEqual(rc, 3)
+        self.assertEqual(info["failed_stage"], "SOURCE_SHA_BEFORE")
+        self.assertEqual(info["anchor_index"], 2)
+        self.assertEqual(info["failure_code"],
+                         "QMT_NATIVE_READONLY_UNKNOWN_ERROR_REVIEW_REQUIRED")
+        self.assertNotIn(private_path, output.getvalue())
+        self.assertNotIn("600000.SH", output.getvalue())
+
+    def test_20_unpaired_turnover_phase_not_overwritten_by_post_hash(self):
+        trace = {}
+        rows = raw(self.day)
+        rows[0]["amount"] = 0.
+        with self.assertRaisesRegex(ValueError, "UNPAIRED_TURNOVER"):
+            M.run(self.root, codes=(self.code,), days=(self.day,),
+                  reader=self.read(rows), diagnostic=trace,
+                  emit=lambda _: None)
+        self.assertEqual(trace["failed_stage"], "SDK_RETURN_NORMALIZATION")
+        self.assertEqual(trace["anchor_index"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

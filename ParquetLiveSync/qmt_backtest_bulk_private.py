@@ -396,9 +396,10 @@ def run(root, work, start, end, codes, *, action="plan",
             # The user authorized a SINGLE anchor-day refill, never a
             # historical bulk catch-up. A prior attempt intent is a hard
             # re-entry block even if download_history_data2 raised halfway.
-            require(1 <= len(codes) <= len(ANCHORS)
-                    and set(codes).issubset(ANCHORS),
+            require(tuple(codes) == ANCHORS,
                     "BULK_CALIBRATION_SYMBOL_NOT_ALLOWED")
+            require(hasattr(xtdata, "download_history_data2"),
+                    "BULK_QMT_BATCH_DOWNLOAD_API_MISSING")
             paid = plan_purchased(root)
             require(paid["paid_source_sha256"] ==
                     "f2ce503fa3b779f8f1364551b675f56c85c7693818258fb8262a6a5f164b6a53",
@@ -420,8 +421,6 @@ def run(root, work, start, end, codes, *, action="plan",
                 "purchased_parquet_written": False,
                 "rerun_requires_manual_review": True,
             }))
-            require(hasattr(xtdata, "download_history_data2"),
-                    "BULK_QMT_BATCH_DOWNLOAD_API_MISSING")
             emit("QMT_BACKTEST_OVERLAP_DOWNLOAD_ATTEMPT=" + json.dumps({
                 "date": "2026-09-30", "period": "1m",
                 "stocks": codes, "intent": str(intent),
@@ -470,7 +469,14 @@ def run(root, work, start, end, codes, *, action="plan",
                   "QMT_history_download_called": bool(download),
                   "QMT_cache_may_have_been_modified": bool(download),
                   "purchased_241_append_authorized": False,
-                  "market_files_written": False}
+                  "market_files_written": False,
+                  "measured_stocks": sum(v.get("status", "").startswith("OVERLAP_MEASURED")
+                                         for v in proof.values()),
+                  "source_diagnostic_stocks": sum(
+                      v.get("status") == "READONLY_SOURCE_GRID_DIAGNOSIS_ONLY"
+                      for v in proof.values()),
+                  "review_stocks": sum(v.get("status") == "REVIEW_REQUIRED"
+                                       for v in proof.values())}
         emit("QMT_BACKTEST_OVERLAP=" + json.dumps(result, sort_keys=True))
         return result
     # Stage is an explicit QMT-cache-mutating operation, never a paid merge.

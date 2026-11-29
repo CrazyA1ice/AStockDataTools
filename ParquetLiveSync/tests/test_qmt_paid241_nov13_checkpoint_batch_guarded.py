@@ -201,11 +201,17 @@ class BoundBatchTests(unittest.TestCase):
         self.assertFalse(row["market_files_written"])
 
     def test_18_default_cli_dry_run_never_reaches_cache_writer(self):
+        # Mock the optional xtquant import: synthetic tests must not connect
+        # to the owner's live QMT terminal even if the SDK is installed.
+        from types import ModuleType
+        fake=ModuleType("xtquant")
+        fake.xtdata=self.reader
         out=StringIO()
-        with redirect_stdout(out):
-            rc=M.main(["--root",str(self.root),"--workspace",str(self.ws),
-                       "--data-dir",str(self.dat),"--work",str(self.work),
-                       "--checkpoint-name",self.receipt])
+        with patch.dict(sys.modules,{"xtquant":fake}):
+            with redirect_stdout(out):
+                rc=M.main(["--root",str(self.root),"--workspace",str(self.ws),
+                           "--data-dir",str(self.dat),"--work",str(self.work),
+                           "--checkpoint-name",self.receipt])
         self.assertEqual(rc,0)
         self.assertIn("QMT_NOV13_BOUND_BATCH_PLAN=",out.getvalue())
         self.spies[2].assert_not_called()

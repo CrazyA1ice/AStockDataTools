@@ -386,6 +386,10 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(status["verified_native_1m_stockdays"], 2)
         self.assertEqual(status["verified_independent_qmt_1d_stockdays"], 1)
         self.assertEqual(status["qmt_1d_gap_stockdays_in_completed_batches"], 1)
+        self.assertEqual(status["verified_stock_shards"], 1)
+        self.assertEqual(status["calibrated_stock_shards"], 1)
+        self.assertEqual(status["isolated_stock_shards"], 0)
+        self.assertEqual(status["calibrated_1min_gap_stockdays_in_completed_batches"], 0)
         self.assertFalse(status["qmt_history_download_called"])
 
     def test_24_readonly_status_requires_immutable_plan(self):
@@ -454,6 +458,57 @@ class CatchupTests(unittest.TestCase):
                            minimum=1, emit=lambda _: None)
         self.assertEqual(result["already_committed_batches_skipped"], 1)
         self.assertEqual(result["completed_batch_indices"], [])
+
+
+    def test_29_status_lists_isolated_stocks_with_reasons_and_exact_counts(self):
+        codes = ["600000.SH", "000001.SZ"]
+        plan, sha = C.make_plan(self.start, self.end, SDK(codes), minimum=1)
+        overlay = {"results": [
+            {"stock": "000001.SZ", "status": "CALIBRATED_PRIVATE_SHARD"},
+            {"stock": "600000.SH", "status": "ISOLATED", "reason": "MISSING_NATIVE_1MIN"},
+        ]}
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", return_value={
+                 "accepted_shards": 1, "empty_shards": 1, "review_shards": 0}), \
+             patch.object(C.O, "build", return_value=overlay), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            C.run(self.root, self.work, self.start, self.end, action="run",
+                  reader=SDK(codes), download=True, allow_cache_mutation=True,
+                  minimum=1, emit=lambda _: None)
+            status = C.run(self.root, self.work, self.start, self.end,
+                           action="status", use_pinned_plan=True,
+                           expected_plan_sha=sha, minimum=1, emit=lambda _: None)
+        self.assertEqual(status["verified_stock_shards"], 2)
+        self.assertEqual(status["calibrated_stock_shards"], 1)
+        self.assertEqual(status["isolated_stock_shards"], 1)
+        self.assertEqual(status["isolated_stocks"], [
+            {"batch_index": 0, "stock": "600000.SH",
+             "reason": "MISSING_NATIVE_1MIN"}])
+
+    def test_30_status_rejects_unrecognized_calibrated_detail_state(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", return_value={
+                 "accepted_shards": 1, "empty_shards": 0, "review_shards": 0}), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH",
+                              "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            C.run(self.root, self.work, self.start, self.end, action="run",
+                  reader=SDK(["600000.SH"]), download=True,
+                  allow_cache_mutation=True, minimum=1, emit=lambda _: None)
+        path = self.work / "coverage" / ("batch-" + sha[:16] + "-0000.json")
+        doc = C.O._load(path)
+        doc["calibrated_detail"][0]["status"] = "UNKNOWN_STATE"
+        doc["calibrated_1m_stocks"] = 0
+        path.write_bytes(C.B.canonical(doc))
+        with patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            with self.assertRaisesRegex(ValueError, "CATCHUP_PROGRESS_UNKNOWN_CALIBRATION_STATUS"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="status", use_pinned_plan=True,
+                      expected_plan_sha=sha, minimum=1,
+                      emit=lambda _: None)
 
 
 if __name__ == "__main__":

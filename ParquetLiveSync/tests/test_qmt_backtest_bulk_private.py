@@ -179,6 +179,7 @@ class BatchTests(unittest.TestCase):
         B.read_qmt(sdk, ["600000.SH"], "1m", self.day, self.day)
         self.assertEqual(sdk.args["fill_data"], False)
         self.assertEqual(sdk.args["dividend_type"], "none")
+        self.assertEqual(sdk.args["field_list"], list(B.FIELDS))
 
     def test_27_stage_batch_uses_two_periods_and_is_private(self):
         class SDK:
@@ -233,6 +234,37 @@ class BatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "BULK_PRIOR_RECEIPT_CHANGED"):
             B.save_private(self.work, "1d", "600000.SH",
                            self.day, self.day, [], changed)
+
+
+    def test_31_qmt_daily_yyyymmdd_index_without_time_column(self):
+        class Indexed:
+            columns = list(B.FIELDS)
+            def iterrows(self):
+                yield "20261113", {"open": 10, "high": 11, "low": 9,
+                                  "close": 10, "volume": 100, "amount": 1000}
+        ready, bad = B.normalize_daily(Indexed(), "600000.SH", [self.day])
+        self.assertEqual(len(ready), 1)
+        self.assertEqual(bad, {})
+
+    def test_32_qmt_daily_yyyymmdd_int_index(self):
+        self.assertEqual(B.parse_daily_date(20261113), self.day)
+
+    def test_33_qmt_daily_iso_index(self):
+        self.assertEqual(B.parse_daily_date("2026-11-13"), self.day)
+
+    def test_34_qmt_calendar_numeric_yyyymmdd(self):
+        self.assertEqual(B.parse_calendar([20261113], self.day, self.day), [self.day])
+
+    def test_35_qmt_calendar_timestamp_milliseconds(self):
+        millis = int(datetime(2026, 11, 13, 0, 0, tzinfo=B.CN).timestamp() * 1000)
+        self.assertEqual(B.parse_calendar([millis], self.day, self.day), [self.day])
+
+    def test_36_native_bar_count_keeps_0930_separate(self):
+        source = bars(self.day)
+        minute = B.minute_records({self.day: source}, "600000.SH")
+        self.assertEqual(minute[0]["ts"] + 60000, minute[1]["ts"])
+        self.assertEqual(minute[0]["volume"], 100)
+        self.assertEqual(minute[1]["volume"], 100)
 
 
 if __name__ == "__main__":

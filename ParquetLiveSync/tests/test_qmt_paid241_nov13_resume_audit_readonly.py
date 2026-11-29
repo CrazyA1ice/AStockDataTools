@@ -370,5 +370,84 @@ class ResumeAuditTests(unittest.TestCase):
         downloader.assert_not_called()
 
 
+    def test_34_saved_checkpoint_reports_actual_evidence_rows_not_just_claim(self):
+        filename=Path(self.saved()).name
+        checked=M.check_checkpoint(self.work,filename)
+        self.assertEqual(checked["verified_recovered_count"],1)
+        self.assertEqual(checked["verified_recovered_detail_rows"],1)
+        self.assertEqual(checked["verified_unique_stock_count"],1)
+        self.assertEqual(checked["isolated_detail_rows"],0)
+        self.assertEqual(checked["next_batch_detail_rows"],3)
+
+    def test_35_cannot_save_checkpoint_claiming_15_with_13_rows(self):
+        record=self.audit()
+        record["verified_recovered_count"]=15
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH"):
+            M.save_checkpoint(self.work,record)
+        self.assertFalse((self.work/"batch-plans").exists())
+
+    def test_36_cannot_save_checkpoint_with_underreported_recovered_rows(self):
+        record=self.audit()
+        record["verified_recovered_count"]=0
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH"):
+            M.save_checkpoint(self.work,record)
+
+    def test_37_saves_never_accept_duplicate_private_241_stock_ids(self):
+        record=self.audit()
+        record["verified_recovered"].append(dict(record["verified_recovered"][0]))
+        record["verified_recovered_count"]=2
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH"):
+            M.save_checkpoint(self.work,record)
+
+    def test_38_next_batch_count_and_unique_stock_symbols_are_verified(self):
+        report=self.audit()
+        report["next_batch_count"]=2
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH"):
+            M.save_checkpoint(self.work,report)
+        report=self.audit()
+        report["next_batch"][2]["stock"]=report["next_batch"][0]["stock"]
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH"):
+            M.save_checkpoint(self.work,report)
+
+    def test_39_sha_filename_recomputed_for_inconsistent_record_still_rejected(self):
+        name=Path(self.saved())
+        old=json.loads(name.read_text(encoding="utf-8"))
+        old["verified_recovered_count"]=15
+        body=(json.dumps(old,sort_keys=True,ensure_ascii=False,
+                         separators=(",",":"))+"\n").encode("utf-8")
+        altered_sha=hashlib.sha256(body).hexdigest()
+        altered=name.with_name("nov13-resume-"+altered_sha+".json")
+        altered.write_bytes(body)
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH"):
+            M.check_checkpoint(self.work,altered.name)
+
+    def test_40_fresh_checkpoint_gate_rejects_consistent_sha_but_false_count(self):
+        name=Path(self.saved())
+        record=json.loads(name.read_text(encoding="utf-8"))
+        record["verified_recovered_count"]=15
+        body=(json.dumps(record,sort_keys=True,ensure_ascii=False,
+                         separators=(",",":"))+"\n").encode("utf-8")
+        forged=name.with_name("nov13-resume-"+hashlib.sha256(body).hexdigest()+".json")
+        forged.write_bytes(body)
+        self.source_calls.clear()
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH"):
+            self.fresh(forged.name)
+        self.assertEqual(self.source_calls,[])
+
+    def test_41_saved_checkpoint_cannot_invent_241_rows_in_evidence(self):
+        record=self.audit()
+        record["verified_recovered"][0]["native_241_bars_verified"]=169
+        with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH"):
+            M.save_checkpoint(self.work,record)
+
+
 if __name__=="__main__":
     unittest.main()

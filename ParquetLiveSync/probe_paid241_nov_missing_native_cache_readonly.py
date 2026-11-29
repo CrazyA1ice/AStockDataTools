@@ -103,15 +103,19 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
                     data_dir=str(root))
                 bars, shape = N.normalize(loaded, code)
             except (ValueError, TypeError, KeyError, OSError, RuntimeError):
-                bars, shape = [], "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED"
-            if any(datetime.fromtimestamp(b["ts"] / 1000, N.CN).date()
-                   < first or datetime.fromtimestamp(b["ts"] / 1000, N.CN).date()
-                   > last for b in bars):
-                raise ValueError("QMT_NATIVE_READONLY_DATE_WINDOW_DRIFT")
-            if any((float(b["volume"]) > 0) != (float(b["amount"]) > 0)
-                   for b in bars):
-                raise ValueError("QMT_NATIVE_READONLY_UNPAIRED_TURNOVER")
-            per_day = [classify(bars, day) for day in ordered]
+                # A broken SDK response is not evidence that market bars
+                # are missing. Keep the failed-read classification distinct.
+                bars, shape = None, "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED"
+            if bars is not None:
+                if any(datetime.fromtimestamp(b["ts"] / 1000, N.CN).date()
+                       < first or datetime.fromtimestamp(b["ts"] / 1000, N.CN).date()
+                       > last for b in bars):
+                    raise ValueError("QMT_NATIVE_READONLY_DATE_WINDOW_DRIFT")
+                if any((float(b["volume"]) > 0) != (float(b["amount"]) > 0)
+                       for b in bars):
+                    raise ValueError("QMT_NATIVE_READONLY_UNPAIRED_TURNOVER")
+            per_day = ([classify(bars, day) for day in ordered]
+                       if bars is not None else [])
             record = {
                 "stock": code,
                 "status": shape,

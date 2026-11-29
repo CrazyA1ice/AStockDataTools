@@ -356,5 +356,95 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(p["status"], "READONLY_SOURCE_GRID_DIAGNOSIS_ONLY")
 
 
+    def test_45_overlap_download_denied_without_both_flags(self):
+        with self.assertRaisesRegex(ValueError, "BULK_DOWNLOAD_TWO_FLAGS_REQUIRED"):
+            B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                  list(B.ANCHORS), action="overlap", download=True,
+                  allow_cache_mutation=False, xtdata=object(), emit=lambda _: None)
+        self.assertFalse((self.work / "calibration").exists())
+
+    def test_46_overlap_download_only_three_fixed_anchors(self):
+        with self.assertRaisesRegex(ValueError, "BULK_CALIBRATION_SYMBOL_NOT_ALLOWED"):
+            B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                  ["600000.SH"], action="overlap", download=True,
+                  allow_cache_mutation=True, xtdata=object(), emit=lambda _: None)
+        self.assertFalse((self.work / "calibration").exists())
+
+    def test_47_paid_reference_sha_blocks_cache_mutation(self):
+        class SDK:
+            def download_history_data2(self, *args, **kwargs):
+                raise AssertionError("NEVER_DOWNLOAD")
+        with patch.object(B, "plan_purchased",
+                          return_value={"paid_source_sha256": "wrong"}):
+            with self.assertRaisesRegex(ValueError, "BULK_PAID_SEPTEMBER_SOURCE_SHA_CHANGED"):
+                B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                      list(B.ANCHORS), action="overlap", download=True,
+                      allow_cache_mutation=True, xtdata=SDK(), emit=lambda _: None)
+        self.assertFalse((self.work / "calibration").exists())
+
+    def test_48_sdk_missing_bulk_method_before_download_intent(self):
+        paid = "f2ce503fa3b779f8f1364551b675f56c85c7693818258fb8262a6a5f164b6a53"
+        with patch.object(B, "plan_purchased",
+                          return_value={"paid_source_sha256": paid}):
+            with self.assertRaisesRegex(ValueError, "BULK_QMT_BATCH_DOWNLOAD_API_MISSING"):
+                B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                      list(B.ANCHORS), action="overlap", download=True,
+                      allow_cache_mutation=True, xtdata=object(), emit=lambda _: None)
+        self.assertFalse((self.work / "calibration").exists())
+
+    def test_49_overlap_explicit_download_single_anchor_day_only(self):
+        paid = "f2ce503fa3b779f8f1364551b675f56c85c7693818258fb8262a6a5f164b6a53"
+        class SDK:
+            def __init__(self):
+                self.calls = []
+            def download_history_data2(self, codes, **kwargs):
+                self.calls.append((codes, kwargs))
+        sdk = SDK()
+        with patch.object(B, "plan_purchased",
+                          return_value={"paid_source_sha256": paid}), \
+             patch.object(B, "read_qmt", return_value={}):
+            report = B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                           list(B.ANCHORS), action="overlap", download=True,
+                           allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
+        self.assertEqual(len(sdk.calls), 1)
+        self.assertEqual(sdk.calls[0][0], list(B.ANCHORS))
+        self.assertEqual(sdk.calls[0][1]["start_time"], "20260930")
+        self.assertEqual(sdk.calls[0][1]["end_time"], "20260930")
+        self.assertEqual(sdk.calls[0][1]["period"], "1m")
+        self.assertEqual(report["status"], "BULK_OVERLAP_AFTER_ONE_TIME_CACHE_DOWNLOAD")
+        self.assertEqual(report["measured_stocks"], 0)
+        self.assertFalse(report["market_files_written"])
+        self.assertFalse(report["purchased_241_append_authorized"])
+        self.assertEqual(len(list((self.work / "calibration").glob("*.json"))), 1)
+
+    def test_50_overlap_attempt_replay_blocked_before_redownload(self):
+        paid = "f2ce503fa3b779f8f1364551b675f56c85c7693818258fb8262a6a5f164b6a53"
+        class SDK:
+            calls = 0
+            def download_history_data2(self, *args, **kwargs):
+                self.calls += 1
+        sdk = SDK()
+        with patch.object(B, "plan_purchased",
+                          return_value={"paid_source_sha256": paid}), \
+             patch.object(B, "read_qmt", return_value={}):
+            args = (Path(self.tmp.name), self.work, self.day,
+                    self.day, list(B.ANCHORS))
+            B.run(*args, action="overlap", download=True,
+                  allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
+            with self.assertRaisesRegex(ValueError, "BULK_EXISTING_FILE_REVIEW"):
+                B.run(*args, action="overlap", download=True,
+                      allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
+        self.assertEqual(sdk.calls, 1)
+
+    def test_51_plain_overlap_does_not_write_download_intent(self):
+        with patch.object(B, "read_qmt", return_value={}):
+            outcome = B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                            list(B.ANCHORS), action="overlap",
+                            xtdata=object(), emit=lambda _: None)
+        self.assertEqual(outcome["status"], "BULK_OVERLAP_READONLY")
+        self.assertFalse(outcome["QMT_history_download_called"])
+        self.assertFalse((self.work / "calibration").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,12 +20,12 @@ $bulk = Join-Path $sourceDir 'qmt_backtest_bulk_private.py'
 $overlay = Join-Path $sourceDir 'qmt_backtest_calibrated_overlay.py'
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'PYTHON_MISSING' }
 if (@(git -C $worktree status --porcelain).Count -ne 0) { throw 'WORKTREE_DIRTY' }
-foreach ($test in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calibrated_overlay.py')) {
+foreach ($test in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calibrated_overlay.py','test_qmt_backtest_catchup.py')) {
     $file = Join-Path (Join-Path $sourceDir 'tests') $test
     & $python -B $file
     if ($LASTEXITCODE -ne 0) { throw ('BULK_OFFLINE_TEST_FAILED_NO_DOWNLOAD=' + $test) }
 }
-Write-Host 'QMT_BACKTEST_72_SYNTHETIC_TESTS_PASS'
+Write-Host 'QMT_BACKTEST_85_SYNTHETIC_TESTS_PASS'
 & $python -B $overlay --root $MarketRoot --work $private --action seal
 if ($LASTEXITCODE -ne 0) { throw 'REAL_ANCHOR_SEAL_FAILED_NO_DOWNLOAD' }
 Write-Host 'QMT_BACKTEST_REAL_ANCHOR_SEALED'

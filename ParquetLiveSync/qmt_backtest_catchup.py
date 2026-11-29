@@ -18,6 +18,7 @@ from pathlib import Path
 
 import qmt_backtest_bulk_private as B
 import qmt_backtest_calibrated_overlay as O
+import qmt_backtest_stockday_coverage as V
 
 FORMAT = "qmt_backtest_current_universe_catchup_v1"
 SECTOR = "沪深A股"
@@ -152,6 +153,9 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
             # A broken 1m endpoint must not silently churn through
             # hundreds of remaining batches just because 1d worked.
             B.require(count > 0, "CATCHUP_ZERO_CALIBRATED_1MIN_STOP_NO_RETRY")
+            coverage = V.audit(work, start, end, stocks)
+            B.require(coverage["calendar_proven"],
+                      "CATCHUP_EXCHANGE_CALENDAR_UNPROVEN")
             batch_report = {
                 "format": FORMAT, "status": "BATCH_PRIVATE_EVIDENCE_WRITTEN",
                 "index": index, "stocks": stocks, "plan_sha256": sha,
@@ -164,6 +168,19 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
                 "calibrated_1m_stocks": count,
                 "calibrated_1m_isolated": bad,
                 "calibrated_detail": overlay["results"],
+                "stockday_coverage": {
+                    "expected_if_continuously_listed":
+                        coverage["expected_stockdays_if_continuously_listed"],
+                    "native_1m_complete":
+                        coverage["native_1m_complete_stockdays"],
+                    "qmt_1d_observed":
+                        coverage["qmt_1d_observed_stockdays"],
+                    "calibrated_overlay_1min":
+                        coverage["calibrated_overlay_1min_stockdays"],
+                    "qmt_1d_gap_stockdays": coverage["qmt_1d_gap_stockdays"],
+                    "minute_gap_stockdays": coverage["native_1m_gap_stockdays"],
+                    "gap_examples": coverage["gap_examples"][:12],
+                },
                 "market_files_written": False,
             }
             B._write_once(output, B.canonical(batch_report))
@@ -171,7 +188,13 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
             isolated += bad
             emit("QMT_BACKTEST_CATCHUP_BATCH_COMPLETE=" + json.dumps({
                 "index": index, "calibrated_1m_stocks": count,
-                "isolated": bad, "report_file": str(output),
+                "isolated": bad,
+                "native_1m_complete_stockdays":
+                    coverage["native_1m_complete_stockdays"],
+                "qmt_1d_observed_stockdays":
+                    coverage["qmt_1d_observed_stockdays"],
+                "qmt_1d_gap_stockdays": coverage["qmt_1d_gap_stockdays"],
+                "report_file": str(output),
                 "market_files_written": False,
             }, sort_keys=True))
         except Exception as exc:

@@ -225,6 +225,7 @@ def save_private(work, period, code, start, end, rows, coverage):
     stem = f"{start:%Y%m%d}-{end:%Y%m%d}-{code.replace('.', '_')}"
     data_path = dest_dir / (stem + ".parquet")
     receipt_path = dest_dir / (stem + ".receipt.json")
+    source_digest = hashlib.sha256(canonical(rows)).hexdigest()
     if receipt_path.exists():
         require(data_path.is_file() and not data_path.is_symlink()
                 and not receipt_path.is_symlink(), "BULK_EXISTING_PAIR_BROKEN")
@@ -234,7 +235,8 @@ def save_private(work, period, code, start, end, rows, coverage):
                 and stored.get("window") == [str(start), str(end)]
                 and stored.get("sha256") == sha_file(data_path)
                 and stored.get("coverage") == coverage
-                and stored.get("rows") == len(rows),
+                and stored.get("rows") == len(rows)
+                and stored.get("source_content_sha256") == source_digest,
                 "BULK_PRIOR_RECEIPT_CHANGED")
         return {"stock": code, "period": period, "status": "REUSED_SHA_VERIFIED",
                 "rows": len(rows), "sha256": stored["sha256"]}
@@ -263,6 +265,7 @@ def save_private(work, period, code, start, end, rows, coverage):
     doc = {"format": FORMAT, "stock": code, "period": period,
            "window": [str(start), str(end)], "rows": len(rows),
            "sha256": sha_file(data_path), "coverage": coverage,
+           "source_content_sha256": source_digest,
            "source": "QMT_NATIVE_NONE_ADJUSTMENT",
            "purchased_units_certified": False,
            "backtest_canonical_promotion_authorized": False,

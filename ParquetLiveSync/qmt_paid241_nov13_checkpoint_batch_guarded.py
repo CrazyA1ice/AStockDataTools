@@ -93,10 +93,18 @@ def run(root, workspace, datadir, work, checkpoint_name, *,
     post = C.audit(
         root, workspace, datadir, work, reader=reader,
         next_count=3, scan_limit=scan_limit, emit=lambda _:None)
-    new_recovered = {item["stock"] for item in post["verified_recovered"]}
-    require(post["isolated_for_manual_review_count"] == 0
-            and len(new_recovered) == verified["verified_recovered_count"] + 3
-            and all(item["stock"] in new_recovered for item in expected),
+    # The audit's declared total, detailed rows and unique stock identities
+    # must agree. Otherwise a partial 14/15 recovery could be accidentally
+    # reported as 15 when the details list still contains 15 stale entries.
+    recovered_rows = post["verified_recovered"]
+    recovered_codes = [item["stock"] for item in recovered_rows]
+    unique_codes = set(recovered_codes)
+    require(type(post["verified_recovered_count"]) is int
+            and post["verified_recovered_count"] == len(recovered_rows)
+            and len(unique_codes) == len(recovered_rows)
+            and len(unique_codes) == verified["verified_recovered_count"] + 3
+            and post["isolated_for_manual_review_count"] == 0
+            and all(item["stock"] in unique_codes for item in expected),
             "BOUND_BATCH_POST_RECOVERY_EVIDENCE_REVIEW_REQUIRED")
     completed = {
         **report,

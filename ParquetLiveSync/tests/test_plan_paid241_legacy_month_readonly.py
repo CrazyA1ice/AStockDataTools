@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 import sys
 import unittest
 from unittest.mock import patch
@@ -45,6 +48,61 @@ class NovemberMigrationPlannerTests(unittest.TestCase):
     def test_06_refuses_october_until_legacy_240_fragments_proved(self):
         with self.assertRaisesRegex(ValueError,"ONLY_NOVEMBER_PILOT"):
             M.inspect("D:/stock","D:/QMT","2026-10")
+
+
+    def test_07_known_ledger_error_reports_safe_code_without_private_data(self):
+        output=StringIO()
+        with patch.object(M,"inspect",side_effect=ValueError(
+                "MIGRATION_PRIOR_PHYSICAL_LEDGER_MISSING")):
+            with redirect_stdout(output):
+                rc=M.main(["--root","D:/stock","--stage","D:/sealed",
+                           "--workspace","D:/secret/work","--month","2026-11"])
+        self.assertEqual(rc,3)
+        report=json.loads(output.getvalue())
+        self.assertEqual(report["failed_stage"],"INPUT")
+        self.assertEqual(report["failure_code"],
+                         "MIGRATION_PRIOR_PHYSICAL_LEDGER_MISSING")
+        self.assertFalse(report["market_files_written"])
+        self.assertNotIn("D:/secret/work",output.getvalue())
+
+    def test_08_private_path_in_unexpected_error_is_never_printed(self):
+        secret="C:/Users/Trader/private/600000.SH-tick-10.23.json"
+        output=StringIO()
+        with patch.object(M,"inspect",side_effect=ValueError(secret)):
+            with redirect_stdout(output):
+                rc=M.main(["--root","D:/stock","--stage","D:/qmt",
+                           "--workspace","D:/work"])
+        report=json.loads(output.getvalue())
+        self.assertEqual(rc,3)
+        self.assertEqual(report["failure_code"],
+                         "MIGRATION_INPUT_READONLY_VALIDATION_FAILED")
+        self.assertNotIn(secret,output.getvalue())
+        self.assertNotIn("600000.SH",output.getvalue())
+        self.assertFalse(report["migration_apply_performed"])
+
+    def test_09_source_proof_stage_is_identified_without_exception_text(self):
+        def failed_scan(*args, **kwargs):
+            kwargs["trace"]["stage"]="QMT_SEALED_RECEIPTS"
+            raise FileNotFoundError("D:/sensitive/receipt/000001.SZ.json")
+        output=StringIO()
+        with patch.object(M,"inspect",side_effect=failed_scan):
+            with redirect_stdout(output):
+                rc=M.main(["--root","D:/stock","--stage","D:/qmt",
+                           "--workspace","D:/work"])
+        self.assertEqual(rc,3)
+        report=json.loads(output.getvalue())
+        self.assertEqual(report["failed_stage"],"QMT_SEALED_RECEIPTS")
+        self.assertEqual(report["failure_code"],
+                         "MIGRATION_QMT_SEALED_RECEIPTS_READONLY_VALIDATION_FAILED")
+        self.assertNotIn("D:/sensitive",output.getvalue())
+
+    def test_10_known_sha_failure_retains_specific_safe_code(self):
+        code="MIGRATION_QMT_NATIVE_241_SOURCE_SHA_CHANGED"
+        self.assertEqual(M._safe_failure_code(ValueError(code),"PINNED_QMT_MONTH_SHA"),
+                         code)
+        self.assertEqual(
+            M._safe_failure_code(KeyError("D:/secret"),"CANONICAL_LEDGER"),
+            "MIGRATION_CANONICAL_LEDGER_READONLY_VALIDATION_FAILED")
 
 
 if __name__ == "__main__":

@@ -210,7 +210,9 @@ class LegacyStockDayTests(unittest.TestCase):
         with patch.object(M, "load_legacy_days",
                           return_value=(self.legacy,2160,self.month_sha)), \
              patch.object(M.C, "run",
-                          side_effect=self._mock_census(observed)):
+                          side_effect=self._mock_census(observed)), \
+             patch.object(M, "verify_legacy_snapshot_unchanged",
+                          return_value=True):
             logs = []
             report = M.run(self.home, self.ws, self.home,
                            reader=lambda **kw:None,max_stocks=max_stocks,
@@ -267,7 +269,9 @@ class LegacyStockDayTests(unittest.TestCase):
             return {"stock_count_checked":2,"stock_sampling":"FULL_LOCAL_DAT_UNIVERSE"}
         with patch.object(M, "load_legacy_days",
                           return_value=(self.legacy,2160,self.month_sha)), \
-             patch.object(M.C, "run",side_effect=duplicate):
+             patch.object(M.C, "run",side_effect=duplicate), \
+             patch.object(M, "verify_legacy_snapshot_unchanged",
+                          return_value=True):
             with self.assertRaisesRegex(ValueError, "DUPLICATE_NATIVE_STOCK"):
                 M.run(self.home,self.ws,self.home,reader=lambda **_:None,
                       progress=lambda _:None)
@@ -292,6 +296,39 @@ class LegacyStockDayTests(unittest.TestCase):
                          "RECONCILE_UNKNOWN_ERROR_REVIEW_REQUIRED")
         self.assertNotIn("D:/private",stream.getvalue())
         self.assertFalse(report["legacy_month_replacement_authorized"])
+
+
+    def test_22_post_scan_physical_legacy_snapshot_unchanged(self):
+        with patch.object(M, "_load_ledger",
+                          return_value=(self.old,
+                                        {x:k[-64:] for x,k in
+                                         self.ledger_ids.items()},
+                                        self.old_month)):
+            self.assertTrue(M.verify_legacy_snapshot_unchanged(
+                self.home, self.ws, self.month_sha))
+
+    def test_23_post_scan_one_daily_source_changes_fails_closed(self):
+        victim = self.ws / "daily" / (self.day.isoformat() + ".parquet")
+        victim.write_bytes(b"changed by hypothetical concurrent actor")
+        with patch.object(M, "_load_ledger",
+                          return_value=(self.old,
+                                        {x:k[-64:] for x,k in
+                                         self.ledger_ids.items()},
+                                        self.old_month)):
+            with self.assertRaisesRegex(ValueError, "DAILY_SHA_CHANGED"):
+                M.verify_legacy_snapshot_unchanged(
+                    self.home, self.ws, self.month_sha)
+
+    def test_24_post_scan_month_changed_is_blocked(self):
+        self.old_month.write_bytes(b"modified meanwhile")
+        with patch.object(M, "_load_ledger",
+                          return_value=(self.old,
+                                        {x:k[-64:] for x,k in
+                                         self.ledger_ids.items()},
+                                        self.old_month)):
+            with self.assertRaisesRegex(ValueError, "MONTH_SHA_CHANGED"):
+                M.verify_legacy_snapshot_unchanged(
+                    self.home, self.ws, self.month_sha)
 
 
 if __name__=="__main__":

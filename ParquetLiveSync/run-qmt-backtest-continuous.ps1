@@ -1,5 +1,5 @@
 # Safe pinned-plan continuous QMT 1m/1d A-share catch-up.
-# 'plan' (default): 108 synthetic tests + immutable read-only SHA/coverage.
+# 'plan' (default): 110 synthetic tests + immutable read-only SHA/coverage.
 # 'run': explicit cache download for up to MaxBatches new batches (20 stocks each).
 # 'recover': cache-only resume for already attempted, never re-download.
 # Stops on any failed batch, leaving immutable attempt receipts for review.
@@ -26,7 +26,7 @@ foreach ($file in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calib
   & $py -u -B (Join-Path (Join-Path $dir 'tests') $file)
   if ($LASTEXITCODE -ne 0) { throw ('OFFLINE_TEST_FAILED_NO_DOWNLOAD=' + $file) }
 }
-Write-Host 'QMT_BACKTEST_108_SYNTHETIC_TESTS_PASS'
+Write-Host 'QMT_BACKTEST_110_SYNTHETIC_TESTS_PASS'
 $common = @('--root',$MarketRoot,'--work',$work,'--start',$StartDate,'--end',$EndDate,'--expected-plan-sha256',$PinnedPlanSHA256,'--use-pinned-plan')
 $lines = @(& $py -u -B $engine @common --action status)
 $ex = $LASTEXITCODE
@@ -35,7 +35,8 @@ $receipts = @($lines | Where-Object { $_ -like 'QMT_BACKTEST_CATCHUP_COMPLETE=*'
 if ($receipts.Count -ne 1) { $lines; throw 'PINNED_PROGRESS_RECEIPT_MISSING' }
 $progress = $receipts[0].Substring('QMT_BACKTEST_CATCHUP_COMPLETE='.Length) | ConvertFrom-Json
 if ($progress.status -ne 'CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY' -or $progress.plan_sha256 -ne $PinnedPlanSHA256 -or $progress.market_files_written -ne $false -or $progress.qmt_history_download_called -ne $false) { throw 'PINNED_PROGRESS_NOT_TRUSTED' }
-Write-Host ('QMT_PINNED_PROGRESS_STOCKS='+$progress.universe_stocks+' BATCHES='+$progress.completed_batches_verified+'/'+$progress.total_batches+' NEXT='+$progress.next_unfinished_batch_index+' NATIVE_1MIN_STOCKDAYS='+$progress.verified_native_1m_stockdays+' QMT_1DAY_STOCKDAYS='+$progress.verified_independent_qmt_1d_stockdays+' QMT_1DAY_GAPS='+$progress.qmt_1d_gap_stockdays_in_completed_batches)
+Write-Host ('QMT_PINNED_PROGRESS_STOCKS='+$progress.universe_stocks+' BATCHES='+$progress.completed_batches_verified+'/'+$progress.total_batches+' NEXT='+$progress.next_unfinished_batch_index+' VERIFIED_STOCKS='+$progress.verified_stock_shards+' CALIBRATED_STOCKS='+$progress.calibrated_stock_shards+' ISOLATED_STOCKS='+$progress.isolated_stock_shards+' NATIVE_1MIN_STOCKDAYS='+$progress.verified_native_1m_stockdays+' CALIBRATED_1MIN_STOCKDAYS='+$progress.verified_calibrated_1min_stockdays+' CALIBRATED_1MIN_GAPS='+$progress.calibrated_1min_gap_stockdays_in_completed_batches+' QMT_1DAY_STOCKDAYS='+$progress.verified_independent_qmt_1d_stockdays+' QMT_1DAY_GAPS='+$progress.qmt_1d_gap_stockdays_in_completed_batches)
+if ($progress.isolated_stock_shards -gt 0) { Write-Host ('QMT_PINNED_ISOLATED_STOCKS_JSON='+($progress.isolated_stocks | ConvertTo-Json -Compress -Depth 5)) }
 if ($Mode -eq 'plan') { Write-Host 'QMT_PINNED_READONLY_PROGRESS_PASS_NO_DOWNLOAD'; return }
 if ($null -eq $progress.next_unfinished_batch_index) {
   Write-Host 'QMT_ALL_PINNED_BATCHES_ALREADY_VERIFIED_NO_DOWNLOAD'

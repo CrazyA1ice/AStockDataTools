@@ -233,6 +233,7 @@ class ReadonlyValuePilotTests(unittest.TestCase):
         allowed = {
             "status", "fold_kind", "legacy_240_bar_count",
             "native_241_bar_count", "per_field_mismatched_minute_bars",
+            "volume_scale_probe",
             "independent_official_day_verified",
             "purchased_price_or_amount_scaling_verified",
         }
@@ -246,6 +247,12 @@ class ReadonlyValuePilotTests(unittest.TestCase):
                 self.assertEqual(set(counts), set(N.FIELDS))
                 self.assertTrue(all(type(n) is int and n == 0
                                     for n in counts.values()))
+                scale = details["volume_scale_probe"]
+                self.assertEqual(scale["status"],
+                                 "HIGH_FIT_WHITELISTED_RATIO_DIAGNOSTIC_ONLY")
+                self.assertEqual(scale["candidate_factor"], 1.)
+                self.assertTrue(scale["ratio_hypothesis_not_source_certification"])
+                self.assertEqual(scale["scaled_mismatched_240_minute_count"], 0)
                 self.assertEqual(details["legacy_240_bar_count"], 240)
                 self.assertEqual(details["native_241_bar_count"], 241)
                 self.assertFalse(details["independent_official_day_verified"])
@@ -265,6 +272,74 @@ class ReadonlyValuePilotTests(unittest.TestCase):
                          "VALUE_PILOT_UNKNOWN_REVIEW_REQUIRED")
         self.assertNotIn("C:/private",stream.getvalue())
         self.assertFalse(obj["migration_apply_authorized"])
+
+
+    def test_15_realistic_old_volume_100x_native_inferred_not_applied(self):
+        raw = native(self.day)
+        old, _ = old_from_native(raw)
+        for row in old:
+            row["volume"] *= 100
+        audit = M.compare_day(raw, old, self.day, "600000.SH")
+        self.assertEqual(audit["status"], "FOLDED_241_VS_LEGACY_240_VALUES_DIFFER")
+        self.assertEqual(audit["per_field_mismatched_minute_bars"]["volume"], 240)
+        self.assertTrue(all(audit["per_field_mismatched_minute_bars"][k] == 0
+                            for k in N.FIELDS if k != "volume"))
+        hypothesis = audit["volume_scale_probe"]
+        self.assertEqual(hypothesis["candidate_factor"], 100.)
+        self.assertEqual(hypothesis["best_fit_count"], 240)
+        self.assertEqual(hypothesis["runner_up_fit_count"], 0)
+        self.assertEqual(hypothesis["scaled_mismatched_240_minute_count"], 0)
+        self.assertTrue(hypothesis["ratio_hypothesis_not_source_certification"])
+        self.assertEqual(raw[0]["volume"], 2.)
+
+    def test_16_volume_one_over_100_hypothesis(self):
+        original = native(self.day)
+        old, _ = old_from_native(original)
+        for item in old:
+            item["volume"] /= 100.
+        found = M.compare_day(original, old, self.day, "600000.SH")
+        self.assertEqual(found["volume_scale_probe"]["candidate_factor"], .01)
+
+    def test_17_ambiguous_mixed_volume_factors_not_certified(self):
+        original = native(self.day)
+        old, _ = old_from_native(original)
+        for i, item in enumerate(old):
+            item["volume"] *= 100. if i % 2 == 0 else 10.
+        found = M.compare_day(original, old, self.day, "600000.SH")
+        self.assertEqual(found["volume_scale_probe"]["status"],
+                         "RATIO_UNRESOLVED_OR_NOT_SINGLE_FACTOR")
+        self.assertIsNone(found["volume_scale_probe"]["candidate_factor"])
+        self.assertFalse(found["purchased_price_or_amount_scaling_verified"])
+
+    def test_18_volume_positive_zero_disagreement_blocks_ratio(self):
+        original = native(self.day)
+        old, _ = old_from_native(original)
+        old[22]["volume"] = 0.
+        found = M.compare_day(original, old, self.day, "600000.SH")
+        self.assertEqual(found["volume_scale_probe"]["status"],
+                         "INSUFFICIENT_OR_ZERO_PATTERN_DISAGREEMENT")
+        self.assertEqual(found["volume_scale_probe"]["unpaired_zero_minute_count"], 1)
+        self.assertIsNone(found["volume_scale_probe"]["candidate_factor"])
+
+    def test_19_insufficient_sample_cannot_infer_volume_factor(self):
+        original = native(self.day)
+        old, _ = old_from_native(original)
+        for left, right in zip(original[1:], old):
+            pass
+        for i in range(190):
+            old[i]["volume"] = 0.
+        found = M.diagnose_volume_factor(
+            old_from_native(original)[0], old)
+        self.assertEqual(found["status"],
+                         "INSUFFICIENT_OR_ZERO_PATTERN_DISAGREEMENT")
+        self.assertIsNone(found["candidate_factor"])
+
+    def test_20_bad_nonfinite_legacy_volume_cannot_be_normalized(self):
+        original = native(self.day)
+        old, _ = old_from_native(original)
+        old[4]["volume"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "VALUE_PILOT_FACTOR_INVALID_VOLUME"):
+            M.diagnose_volume_factor(old_from_native(original)[0], old)
 
 
 if __name__=="__main__":

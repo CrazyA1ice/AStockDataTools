@@ -19,6 +19,24 @@ import qmt_local_dat_241_native_readonly as N
 
 
 FORMAT = "astock_paid241_nov_9day_qmt_local_native_probe_readonly_v1"
+SAFE_ERRORS = frozenset({
+    "QMT_NATIVE_READONLY_ROOT_INVALID",
+    "QMT_NATIVE_READONLY_ANCHORS_INVALID",
+    "QMT_NATIVE_READONLY_DATES_INVALID",
+    "QMT_NATIVE_READONLY_XTQUANT_UNAVAILABLE",
+    "QMT_NATIVE_READONLY_DUPLICATE_DAT_VARIANTS",
+    "QMT_NATIVE_READONLY_DATE_WINDOW_DRIFT",
+    "QMT_NATIVE_READONLY_UNPAIRED_TURNOVER",
+    "QMT_NATIVE_READONLY_DAT_CHANGED_DURING_READ",
+})
+
+
+def safe_error(exc):
+    # Do not echo arbitrary SDK exceptions, local paths or market values.
+    value = str(exc)
+    if type(exc) is ValueError and value in SAFE_ERRORS:
+        return value
+    return "QMT_NATIVE_READONLY_UNKNOWN_ERROR_REVIEW_REQUIRED"
 DAYS = tuple(date.fromisoformat(day) for day in (
     "2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18",
     "2026-11-19", "2026-11-20", "2026-11-23", "2026-11-24",
@@ -186,6 +204,7 @@ def main(argv=None):
         print(json.dumps({
             "status": "QMT_NATIVE_LOCAL_SOURCE_REVIEW_REQUIRED",
             "exception_type": type(exc).__name__,
+            "failure_code": safe_error(exc),
             "market_files_written": False,
             "migration_apply_authorized": False,
         }, sort_keys=True))

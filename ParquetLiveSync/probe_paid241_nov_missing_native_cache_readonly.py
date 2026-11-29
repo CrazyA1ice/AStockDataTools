@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Read-only nine-day QMT *local* 1m DAT provenance probe for three anchors.
+
+Classifies previously unproven 2026-11-13..25 physical-date coverage. Does
+NOT download QMT, write source receipts or claim all-stock source fitness.
+An SDK local-data read might maintain SDK-internal state/logs, but this
+script does not request downloads, connect, or modify DAT / market files.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from datetime import date, datetime
+import json
+from pathlib import Path
+
+import qmt_1m_pipeline as P
+import qmt_local_dat_241_native_readonly as N
+
+
+FORMAT = "astock_paid241_nov_9day_qmt_local_native_probe_readonly_v1"
+DAYS = tuple(date.fromisoformat(day) for day in (
+    "2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18",
+    "2026-11-19", "2026-11-20", "2026-11-23", "2026-11-24",
+    "2026-11-25",
+))
+ANCHORS = N.CODES
+
+
+def classify(rows, day):
+    """Strict physical 241/240 clock census, not a daily-value admission."""
+    selected = [r for r in rows
+                if datetime.fromtimestamp(r["ts"] / 1000, N.CN).date() == day]
+    ticks = [datetime.fromtimestamp(r["ts"] / 1000, N.CN)
+             for r in selected]
+    clock = [(stamp.hour, stamp.minute) for stamp in ticks]
+    full = sorted(P.GRID)
+    minute_precision = all(stamp.second == 0 and stamp.microsecond == 0
+                           for stamp in ticks)
+    if not selected:
+        state = "NATIVE_LOCAL_NO_ROWS_FOR_DATE"
+    elif minute_precision and clock == full:
+        state = "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED"
+    elif minute_precision and clock == full[1:]:
+        state = "NATIVE_LOCAL_240_NO_SEPARATE_0930"
+    else:
+        state = "NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED"
+    return {
+        "day": day.isoformat(),
+        "bars": len(selected),
+        "grid_status": state,
+        "separate_0930": state == "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED",
+        "date_market_241_admission_certified": False,
+    }
+
+
+def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
+    """One local xtdata read per existing DAT, with before/after SHA guard."""
+    root = Path(root)
+    if not root.is_dir() or root.is_symlink():
+        raise ValueError("QMT_NATIVE_READONLY_ROOT_INVALID")
+    if (not codes or len(codes) > len(ANCHORS) or len(set(codes)) != len(codes)
+            or any(code not in ANCHORS for code in codes)):
+        raise ValueError("QMT_NATIVE_READONLY_ANCHORS_INVALID")
+    if (not days or len(days) > len(DAYS) or len(set(days)) != len(days)
+            or any(day not in DAYS for day in days)):
+        raise ValueError("QMT_NATIVE_READONLY_DATES_INVALID")
+    if reader is None:
+        try:
+            from xtquant import xtdata
+            reader = xtdata.get_local_data
+        except (ImportError, OSError) as exc:
+            raise ValueError("QMT_NATIVE_READONLY_XTQUANT_UNAVAILABLE") from exc
+    ordered = sorted(days)
+    first, last = ordered[0], ordered[-1]
+    counts = Counter()
+    results = []
+    for code in codes:
+        path = N.path_for(root, code)
+        if not path.is_file() or path.is_symlink():
+            record = {
+                "stock": code,
+                "status": "NATIVE_LOCAL_DAT_MISSING_NOT_CERTIFIED",
+                "dates": [],
+                "market_modified": False,
+                "production_merge_authorized": False,
+            }
+            results.append(record)
+            counts[record["status"]] += 1
+            emit("QMT_LOCAL_NATIVE_SOURCE=" + json.dumps(record, sort_keys=True))
+            continue
+        before = N.fingerprint(path)
+        try:
+            try:
+                # The ONLY SDK action is reading the user's existing local
+                # 1m DAT. No get_market_data_ex/download_history_data.
+                loaded = reader(
+                    field_list=list(N.FIELDS) + ["time"],
+                    stock_list=[code], period="1m",
+                    start_time=first.strftime("%Y%m%d") + "000000",
+                    end_time=last.strftime("%Y%m%d") + "235959",
+                    count=-1, dividend_type="none", fill_data=False,
+                    data_dir=str(root))
+                bars, shape = N.normalize(loaded, code)
+            except (ValueError, TypeError, KeyError, OSError, RuntimeError):
+                bars, shape = [], "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED"
+            if any(datetime.fromtimestamp(b["ts"] / 1000, N.CN).date()
+                   < first or datetime.fromtimestamp(b["ts"] / 1000, N.CN).date()
+                   > last for b in bars):
+                raise ValueError("QMT_NATIVE_READONLY_DATE_WINDOW_DRIFT")
+            if any((float(b["volume"]) > 0) != (float(b["amount"]) > 0)
+                   for b in bars):
+                raise ValueError("QMT_NATIVE_READONLY_UNPAIRED_TURNOVER")
+            per_day = [classify(bars, day) for day in ordered]
+            record = {
+                "stock": code,
+                "status": shape,
+                "source_dat_sha256": before["sha256"],
+                "dates": per_day,
+                "full_241_grid_date_count": sum(
+                    item["grid_status"] == "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED"
+                    for item in per_day),
+                "market_modified": False,
+                "qmt_download_called": False,
+                "all_stock_241_month_source_certified": False,
+                "production_merge_authorized": False,
+            }
+        finally:
+            after = N.fingerprint(path)
+            if after != before:
+                raise ValueError("QMT_NATIVE_READONLY_DAT_CHANGED_DURING_READ")
+        results.append(record)
+        for item in record["dates"]:
+            counts[item["grid_status"]] += 1
+        emit("QMT_LOCAL_NATIVE_SOURCE=" + json.dumps(record, sort_keys=True))
+    summary = {
+        "format": FORMAT, "target_dates": [x.isoformat() for x in ordered],
+        "stocks_probed": len(codes),
+        "source_status_counts": dict(sorted(counts.items())),
+        "qmt_download_called": False,
+        "no_tick_source_read": True,
+        "market_files_written": False,
+        "original_dat_modified": False,
+        "legacy_240_month_modified": False,
+        "purchased_original_modified": False,
+        "all_stock_241_month_source_certified": False,
+        "migration_apply_authorized": False,
+        "status": "NATIVE_CACHE_GRID_INVENTORY_ONLY_NOT_SOURCE_ADMISSION",
+    }
+    emit("QMT_LOCAL_NATIVE_241_SUMMARY=" + json.dumps(summary, sort_keys=True))
+    return summary
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--data-dir", required=True, type=Path)
+    args = cli.parse_args(argv)
+    try:
+        run(args.data_dir)
+        return 0
+    except Exception as exc:
+        # Do not print raw exception strings (path/price/symbol leakage).
+        print(json.dumps({
+            "status": "QMT_NATIVE_LOCAL_SOURCE_REVIEW_REQUIRED",
+            "exception_type": type(exc).__name__,
+            "market_files_written": False,
+            "migration_apply_authorized": False,
+        }, sort_keys=True))
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

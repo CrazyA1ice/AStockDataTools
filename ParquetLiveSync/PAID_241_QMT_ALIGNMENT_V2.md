@@ -104,7 +104,7 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 4. 在 native 扫描结束后**再次**验证旧月份与九份日 Parquet 原始 SHA/ledger 身份，拒绝执行期间来源发生变更。完整本机数据可能较大、会持续读取大量 Parquet 与 DAT；代码只输出进度和有界汇总，不写任何候选、回执、缓存到市场目录，亦不执行正式更换。xtquant SDK 自身可能维护日志。
 5. 所有核对结果仅是时间网格/股票全集交集；`full_month_source_values_certified=false`、`official_day_ohlcva_verified=false`、`purchased_241_semantics_verified=false`、`legacy_month_replacement_authorized=false`。即便全量 DAT 覆盖率很高，**11/13 缺前段的真实来源仍须独立合法补全**，此外还要完成独立 DAY 六字段对照、241 与 5/15/30/60 分钟规则守恒以及旧版本安全备份/事务审批才可能迁移。
 
-新 `test_reconcile_paid241_native_dat_legacy_stockdays_readonly.py` 包含 **24 个合成测试**，覆盖历史 SHA、真实临时 Arrow 日文件、240 根唯一键、不可混入缺失日或无效证券、对源/回执篡改硬阻断、原 241 与旧 240 股票集合逐股日对齐、原生 169 不伪装 241、SDK 失败单独分类、日期汇总和只读结果。原多股票普查新增 **2 个回调测试**，总测试从 19 增至 **21 个**。这些新增代码及 26 项测试**尚未在 Windows 实机验收**，而原 19 项专项确已在 Windows PASS。首选先跑新的 24 与更新的 21 项，之后可运行一次完整的只读九天股票集合对齐；**不启动 241 生产 Apply，不重跑已通过的 823 市场回归**。
+新 `test_reconcile_paid241_native_dat_legacy_stockdays_readonly.py` 包含 **24 个合成测试**，覆盖历史 SHA、真实临时 Arrow 日文件、240 根唯一键、不可混入缺失日或无效证券、对源/回执篡改硬阻断、原 241 与旧 240 股票集合逐股日对齐、原生 169 不伪装 241、SDK 失败单独分类、日期汇总和只读结果。原多股票普查新增 **2 个回调测试及 1 个空 DAT 安全分类测试**，总测试从 19 增至 **22 个**。空字节/无法首次 SHA 认证的单只 DAT 只记录为未核验来源，不误当作无行情，仍允许其他已 SHA 核验 DAT 的只读普查；若在读取期间已通过初始 SHA 的 DAT 发生变化，照旧硬性阻断。这些新增代码及 27 项测试**尚未在 Windows 实机验收**，而原 19 项专项确已在 Windows PASS。首选先跑新的 24 与更新的 22 项，之后可运行一次完整的只读九天股票集合对齐；**不启动 241 生产 Apply，不重跑已通过的 823 市场回归**。
 
 ## 验收顺序
 

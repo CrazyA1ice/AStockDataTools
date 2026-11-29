@@ -185,15 +185,20 @@ def _validate_paid_minute(table, code):
     return grouped
 
 
-def build(root, work, start, end, codes):
-    """Calibrate SHA-proven 241 private native shards, never modify purchased."""
+def build(root, work, start, end, codes, *, calibrated_context=None):
+    """Calibrate SHA-proven 241 private native shards, never modify purchased.
+
+    Market catch-up can pass the already SHA-verified calibration from
+    load_cal to avoid rehashing 28m purchased rows in every 20-code batch.
+    """
     import pyarrow as pa
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
     from qmt_1m_pipeline import PRIVATE_SCHEMA, category
     B.requested_window(start, end)
     codes = B.stock_list(codes)
-    cal, cal_sha = load_cal(root, work)
+    cal, cal_sha = (load_cal(root, work) if calibrated_context is None
+                    else calibrated_context)
     result = []
     directory = B.check_work(work) / "overlay" / "1min"
     B.require(not directory.is_symlink(), "OVERLAY_DIR_LINKED")

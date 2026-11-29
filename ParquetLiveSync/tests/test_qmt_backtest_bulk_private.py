@@ -210,5 +210,30 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"first")
 
 
+    def test_29_empty_stock_day_persists_gap_receipt_without_parquet(self):
+        coverage = {"calendar_days": ["2026-11-13"], "accepted_days": [],
+                    "rejected": {"2026-11-13": "NO_MINUTE_DATA"}}
+        first = B.save_private(self.work, "1m", "600000.SH",
+                               self.day, self.day, [], coverage)
+        second = B.save_private(self.work, "1m", "600000.SH",
+                                self.day, self.day, [], coverage)
+        self.assertEqual(first["status"], "NO_QUALIFIED_ROWS")
+        self.assertEqual(second["status"], "REUSED_NO_QUALIFIED_ROWS")
+        directory = self.work / "shards" / "1min"
+        self.assertEqual(len(list(directory.glob("*.receipt.json"))), 1)
+        self.assertEqual(len(list(directory.glob("*.parquet"))), 0)
+
+    def test_30_no_data_replay_with_different_coverage_fails_closed(self):
+        first = {"calendar_days": ["2026-11-13"], "accepted_days": [],
+                 "rejected": {"2026-11-13": "NO_MINUTE_DATA"}}
+        B.save_private(self.work, "1d", "600000.SH",
+                       self.day, self.day, [], first)
+        changed = dict(first)
+        changed["rejected"] = {"2026-11-13": "UNVERIFIED_OTHER_REASON"}
+        with self.assertRaisesRegex(ValueError, "BULK_PRIOR_RECEIPT_CHANGED"):
+            B.save_private(self.work, "1d", "600000.SH",
+                           self.day, self.day, [], changed)
+
+
 if __name__ == "__main__":
     unittest.main()

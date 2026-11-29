@@ -93,7 +93,7 @@ class QMTNov13RefetchTests(unittest.TestCase):
         self.dat = self.parent / "datadir"
         self.work = self.parent / "private-recovery"
         self.original = b"original native dat source only"
-        for code in A.ANCHORS:
+        for code in (*A.ANCHORS, *M.SPECIAL):
             p = self.dat_file(code)
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(self.original)
@@ -287,6 +287,36 @@ class QMTNov13RefetchTests(unittest.TestCase):
             self.run_checked(download=True, allow_cache_mutation=True, sdk=sdk)
         self.assertEqual(sdk.download_calls, [])
         self.assertFalse((self.work / "candidates").exists())
+
+
+    def test_19_six_verified_special_prefix_stockdays_two_disjoint_batches(self):
+        # Nov13 source-specific special suffixes can be downloaded in two
+        # batches of 3 without crossing DAT backups or rewriting anchors.
+        sdk = FakeSDK(self)
+        first = self.run_checked(
+            download=True, allow_cache_mutation=True, sdk=sdk,
+            codes=tuple(M.SPECIAL[:3]))
+        second = self.run_checked(
+            download=True, allow_cache_mutation=True, sdk=sdk,
+            codes=tuple(M.SPECIAL[3:]))
+        self.assertEqual(first["codes_with_exact_241_post_refetch"], 3)
+        self.assertEqual(second["codes_with_exact_241_post_refetch"], 3)
+        self.assertEqual(sdk.download_calls, list(M.SPECIAL))
+        self.assertEqual(len(list(self.work.glob("*/preimage-*.DAT"))), 6)
+        self.assertEqual(len(list((self.work/"candidates").glob("*.jsonl"))), 6)
+        self.assertTrue(all(
+            self.dat_file(c).read_bytes() == self.original for c in A.ANCHORS))
+
+    def test_20_repeat_six_special_batch_stops_before_any_sdk_download(self):
+        sdk=FakeSDK(self)
+        self.run_checked(download=True, allow_cache_mutation=True, sdk=sdk,
+                         codes=tuple(M.SPECIAL[:3]))
+        again=FakeSDK(self)
+        with self.assertRaisesRegex(
+                ValueError,"REFETCH_BACKUP_EXISTS_REVIEW_REQUIRED"):
+            self.run_checked(download=True, allow_cache_mutation=True,
+                             sdk=again,codes=tuple(M.SPECIAL[:3]))
+        self.assertEqual(again.download_calls, [])
 
 
 if __name__=="__main__":

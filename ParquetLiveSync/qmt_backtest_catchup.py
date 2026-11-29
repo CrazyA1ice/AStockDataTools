@@ -136,6 +136,22 @@ def load_pinned_plan(work, start, end, expected_sha, *, minimum=4000):
     return plan, expected_sha
 
 
+def verify_recoverable_attempt(work, start, end, stocks):
+    """Never create no-data receipts for a batch with no prior QMT download."""
+    attempt_path = B.batch_attempt_path(work, start, end, stocks)
+    attempt = O._load(attempt_path)
+    B.require(attempt.get("format") == B.FORMAT
+              and attempt.get("status") == "QMT_DOWNLOAD_ATTEMPT_NOT_SUCCESS_RECEIPT"
+              and attempt.get("window") == [str(start), str(end)]
+              and attempt.get("stocks") == stocks
+              and attempt.get("periods") == ["1m", "1d"]
+              and attempt.get("cache_mutation_authorized") is True
+              and attempt.get("no_automatic_retry") is True
+              and attempt.get("market_files_written") is False,
+              "CATCHUP_RECOVERY_ATTEMPT_PROVENANCE_INVALID")
+    return attempt_path
+
+
 def verify_completed_batch(work, start, end, plan_sha, plan_file,
                            index, stocks, receipt_path):
     """Require real current SHA-backed stockday evidence before skipping batch."""
@@ -189,6 +205,7 @@ def status_pinned(work, start, end, plan, sha):
     first_missing = None
     for i, stocks in enumerate(plan["batches"]):
         receipt_path = folder / f"batch-{sha[:16]}-{i:04d}.json"
+        B.require(not receipt_path.is_symlink(), "CATCHUP_BATCH_RECEIPT_SYMLINK")
         if not receipt_path.exists():
             if first_missing is None:
                 first_missing = i
@@ -264,6 +281,7 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
                        min(start_batch + max_batches, len(plan["batches"]))):
         stocks = plan["batches"][index]
         output = folder / f"batch-{sha[:16]}-{index:04d}.json"
+        B.require(not output.is_symlink(), "CATCHUP_BATCH_RECEIPT_SYMLINK")
         if output.exists():
             coverage = verify_completed_batch(
                 work, start, end, sha, plan_file, index, stocks, output)
@@ -278,6 +296,10 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
                 "no_redownload": True,
             }, sort_keys=True))
             continue
+        if action == "recover":
+            # Check the one-time attempt BEFORE any stage-cache write. An
+            # unattempted batch must stay pristine for its future download.
+            verify_recoverable_attempt(work, start, end, stocks)
         emit("QMT_BACKTEST_CATCHUP_BATCH_START=" + json.dumps({
             "index": index, "batch_size": len(stocks),
             "action": action, "cache_download_allowed": bool(download),

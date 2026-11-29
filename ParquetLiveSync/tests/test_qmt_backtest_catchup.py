@@ -51,6 +51,21 @@ class CatchupTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def _save_attempt(self, codes=None):
+        codes = list(codes or ["600000.SH"])
+        path = B.batch_attempt_path(self.work, self.start, self.end, codes)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        B._write_once(path, B.canonical({
+            "format": B.FORMAT,
+            "status": "QMT_DOWNLOAD_ATTEMPT_NOT_SUCCESS_RECEIPT",
+            "window": [str(self.start), str(self.end)],
+            "stocks": codes, "periods": ["1m", "1d"],
+            "cache_mutation_authorized": True, "no_automatic_retry": True,
+            "market_files_written": False,
+        }))
+        return path
+
+
     def test_01_universe_normalizes_and_excludes_unproven_bj(self):
         sdk = SDK(["sh600000", "000001.SZ", "000001.SZ", "920021.BJ", "garbage"])
         self.assertEqual(C.current_universe(sdk, minimum=1),
@@ -114,6 +129,7 @@ class CatchupTests(unittest.TestCase):
             return {"results": [{"stock": codes[0],
                                  "status": "CALIBRATED_PRIVATE_SHARD"}]}
         sdk = SDK(["600000.SH"])
+        self._save_attempt()
         with patch.object(C.O, "load_cal", return_value=({}, "fake-cal")), \
              patch.object(C.B, "run", side_effect=stage), \
              patch.object(C.O, "build", side_effect=overlay), \
@@ -274,6 +290,7 @@ class CatchupTests(unittest.TestCase):
     def test_20_existing_batch_tampered_coverage_never_skipped(self):
         plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
                                 minimum=1)
+        self._save_attempt()
         with patch.object(C.O, "load_cal", return_value=({}, "test")), \
              patch.object(C.B, "run", return_value={
                  "accepted_shards": 1, "empty_shards": 0,
@@ -302,6 +319,7 @@ class CatchupTests(unittest.TestCase):
     def test_21_existing_batch_modified_shard_aborts_before_download(self):
         plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
                                 minimum=1)
+        self._save_attempt()
         with patch.object(C.O, "load_cal", return_value=({}, "test")), \
              patch.object(C.B, "run", return_value={
                  "accepted_shards": 1, "empty_shards": 0,
@@ -345,6 +363,7 @@ class CatchupTests(unittest.TestCase):
     def test_23_readonly_pinned_status_reports_verified_progress(self):
         plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
                                 minimum=1)
+        self._save_attempt()
         with patch.object(C.O, "load_cal", return_value=({}, "test")), \
              patch.object(C.B, "run", return_value={
                  "accepted_shards": 1, "empty_shards": 0,
@@ -387,6 +406,54 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(status["next_unfinished_batch_index"], 0)
         self.assertEqual(status["remaining_batches"], 1)
         self.assertFalse(status["qmt_history_download_called"])
+
+
+    def test_26_recover_never_stages_batch_without_prior_download_attempt(self):
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", side_effect=AssertionError("NO_STAGE")):
+            with self.assertRaisesRegex(ValueError, "CATCHUP_RECOVERY_REQUIRES_EXISTING_DOWNLOAD_ATTEMPT"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="recover", reader=SDK(["600000.SH"]), minimum=1,
+                      emit=lambda _: None)
+        self.assertFalse((self.work / "shards").exists())
+
+    def test_27_recover_requires_original_attempt_provenance(self):
+        path = self._save_attempt()
+        document = C.O._load(path)
+        document["status"] = "UNAPPROVED"
+        path.write_bytes(B.canonical(document))
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", side_effect=AssertionError("NO_STAGE")):
+            with self.assertRaisesRegex(ValueError, "CATCHUP_RECOVERY_ATTEMPT_PROVENANCE_INVALID"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="recover", reader=SDK(["600000.SH"]), minimum=1,
+                      emit=lambda _: None)
+
+    def test_28_existing_completed_batch_is_verified_not_redownloaded(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        self._save_attempt()
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", return_value={
+                 "accepted_shards": 1, "empty_shards": 0,
+                 "review_shards": 0}), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH",
+                              "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            C.run(self.root, self.work, self.start, self.end,
+                  action="recover", reader=SDK(["600000.SH"]), minimum=1,
+                  emit=lambda _: None)
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB), \
+             patch.object(C.B, "run", side_effect=AssertionError("NO_REPEAT_DOWNLOAD")):
+            result = C.run(self.root, self.work, self.start, self.end,
+                           action="run", download=True,
+                           allow_cache_mutation=True, use_pinned_plan=True,
+                           expected_plan_sha=sha, reader=SDK(["600000.SH"]),
+                           minimum=1, emit=lambda _: None)
+        self.assertEqual(result["already_committed_batches_skipped"], 1)
+        self.assertEqual(result["completed_batch_indices"], [])
 
 
 if __name__ == "__main__":

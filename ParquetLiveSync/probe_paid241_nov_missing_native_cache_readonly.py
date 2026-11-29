@@ -141,6 +141,7 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print,
             continue
         checkpoint("SOURCE_SHA_BEFORE", anchor_index)
         before = N.fingerprint(path)
+        failure_stage = None
         try:
             try:
                 checkpoint("SDK_LOCAL_READ", anchor_index)
@@ -188,11 +189,19 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print,
                 "all_stock_241_month_source_certified": False,
                 "production_merge_authorized": False,
             }
+        except Exception:
+            # Record the original failure phase. The mandatory post-read
+            # hash may itself fail, in which case THAT phase takes priority.
+            failure_stage = (diagnostic.get("failed_stage")
+                             if diagnostic is not None else None)
+            raise
         finally:
             checkpoint("SOURCE_SHA_AFTER", anchor_index)
             after = N.fingerprint(path)
             if after != before:
                 raise ValueError("QMT_NATIVE_READONLY_DAT_CHANGED_DURING_READ")
+            if failure_stage is not None:
+                checkpoint(failure_stage, anchor_index)
         checkpoint("REPORT_OUTPUT", anchor_index)
         results.append(record)
         for item in record["dates"]:

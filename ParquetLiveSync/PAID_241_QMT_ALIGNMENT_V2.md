@@ -297,3 +297,15 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 安全硬化：在 \`qmt_paid241_nov13_resume_audit_readonly.py\` 中新增 \`validate_receipt_structure\`，既在私有回执独占创建之前，也在旧回执 SHA 验证并从磁盘重读后执行：要求 \`verified_recovered_count\` / \`isolated_for_manual_review_count\` / \`next_batch_count\` 均与实际明细列表长度一致，列表股票 ID 唯一且不与其他类型重复，恢复记录的 \`native_241_bars_verified=241\`，后续候选代码 SHA-256 完整且严格 169 后缀缺 72 根，原 5,215 账本 SHA、只读标记和不允许正式库写入的所有安全标记一致；哪怕某个修改者重算了伪造 JSON 的 SHA 和文件名，仍将硬拒绝 \`RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH\`。读盘验收回执中增加 \`verified_recovered_detail_rows\`、\`verified_unique_stock_count\`、\`next_batch_detail_rows\`，下一次用户粘贴时无需单行输出多千字才能比对。
 
 新增 **8 项合成测试**，上轮已由用户 Windows 实测 **87/87 PASS**，新版专项总数 **13+20+41+21=95**；**新增 8 项尚未在用户 Windows 实测**。下一阶段建议只运行 **95 项合成测试 + 新检查点 \`--check-checkpoint\`（必须显示 15=15=15）+ \`--verify-checkpoint-fresh\`**，所有三项成功方可执行下一批受控 QMT API 三只补源。PR #297 保持 Draft，不启用 GitHub Actions、不合并、不改变正式数据语义。
+
+
+## 2026-11-29：新 95 项测试的 41 项阶段性失败修复——合成账本数量为7而非5215
+
+用户 Windows 在 \`003eb6ddf01f34539d33eefbb94ed6de0049c577\` 上，三重 SHA 专项 \`13/13 PASS\`、私有索引 \`20/20 PASS\`，但 \`test_qmt_paid241_nov13_resume_audit_readonly.py\` 41 项出现 **17 ERROR + 5 FAIL**，全部由新增 \`validate_receipt_structure\` 提前抛出 \`RESUME_CHECKPOINT_CONTENT_INVALID\` 而连带导致。原因已确定：该专项旧 \`setUp\` 只用 **7** 个股票代码伪造本地 \`B.legacy_allowlist\`，使 \`audit().old_240_ledger_stockdays=7\`，但新真实世界生产约束明确要求旧账本 **5,215** 个股票日。没有真实 DAT 损坏、没有在测试失败后的新 QMT 下载、本次实盘实际进度依旧 **15/5,215，剩余5,200**。
+
+**本轮已修改 GitHub 代码（还需 Windows 跑）：**
+- 仅在专项合成 \`setUp\` 中保留前 7 个原股票的全部既有测试语义和下批选股顺序，追加不重复的 **5,208** 个六位字符串股票代码，令本地合成 \`B.legacy_allowlist\` 精确等于 **5,215**，恰好模仿生产旧账本数量，同时仍完全模拟、不会访问 QMT SDK 或生产数据；原 41 项测试及新增 8 项**均原样保留**，不删除、跳过或减弱任何错误断言。
+- **生产 5,215 条旧月账本 SHA/日键约束不放宽**，\`RESUME_CHECKPOINT_CONTENT_INVALID\` 硬校验保留。\`audit()\` 额外在输出只读结果前主动调用 \`validate_receipt_structure(report)\`，确保不仅是写私有检查点时，直接输出的只读 JSON 也已经自洽；\`save_checkpoint\`、\`check_checkpoint\` 继续强制同一结构检查。
+- 当前四专项总计 **13+20+41+21 = 95 项**；只有前一轮 **87/87** 已在用户 Windows 通过，最新 95 项仍需完整重跑确认。下一步先用固定 SHA 更新项目内工作树并执行全部 95 项测试，再只读校验已存在的新检查点 \`nov13-resume-14d14ee467cee028881426997007a89b7f4138045a912c7b901278f96380521e.json\` 实际内容是不是 **15 条 241 证据、15 个唯一股票、0 个隔离、3 个 next batch**；还要用实时 DAT SHA 和旧月 SHA 做二次只读重核，必要时停下，不可直接假定粘贴记录缺行只是显示裁剪。
+
+本次不启动 \`000011.SZ\`/\`000012.SZ\`/\`000014.SZ\` 的下一轮下载，不触碰正式 Parquet/H5、历史备份或其他 Git 项目，保留 PR #297 Draft，不使用 GitHub Actions。

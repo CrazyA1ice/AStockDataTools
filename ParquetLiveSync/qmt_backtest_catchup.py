@@ -206,6 +206,7 @@ def status_pinned(work, start, end, plan, sha):
     minute_holes = 0
     expected_stockdays_if_continuously_listed = 0
     calibrated_stock_shards = 0
+    verified_stock_shards = 0
     isolated_stocks = []
     first_missing = None
     for i, stocks in enumerate(plan["batches"]):
@@ -218,6 +219,7 @@ def status_pinned(work, start, end, plan, sha):
         coverage = verify_completed_batch(
             work, start, end, sha, plan_file, i, stocks, receipt_path)
         completed += 1
+        verified_stock_shards += len(stocks)
         complete_1m += coverage["native_1m_complete_stockdays"]
         independent_1d += coverage["qmt_1d_observed_stockdays"]
         calibrated_1m += coverage["calibrated_overlay_1min_stockdays"]
@@ -238,10 +240,7 @@ def status_pinned(work, start, end, plan, sha):
             else:
                 B.require(False, "CATCHUP_PROGRESS_UNKNOWN_CALIBRATION_STATUS")
     B.require(calibrated_stock_shards + len(isolated_stocks)
-              == completed * BATCH_SIZE
-              or completed == len(plan["batches"])
-              and calibrated_stock_shards + len(isolated_stocks)
-              == sum(len(plan["batches"][i]) for i in range(completed)),
+              == verified_stock_shards,
               "CATCHUP_PROGRESS_STOCK_SHARD_COUNT_MISMATCH")
     return {
         "status": "CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY",
@@ -256,6 +255,7 @@ def status_pinned(work, start, end, plan, sha):
         "verified_calibrated_1min_stockdays": calibrated_1m,
         "expected_stockdays_if_continuously_listed":
             expected_stockdays_if_continuously_listed,
+        "verified_stock_shards": verified_stock_shards,
         "calibrated_stock_shards": calibrated_stock_shards,
         "isolated_stock_shards": len(isolated_stocks),
         "isolated_stocks": isolated_stocks,

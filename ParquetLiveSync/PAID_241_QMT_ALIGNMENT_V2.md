@@ -247,3 +247,19 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 新增 **22 项合成测试**，覆盖默认绝对只读、真实原账本约束、严格跳过原九只和已有私有备份股票、逐股单独隔离异常、不泄漏私有路径、可选三只、扫描限制、候选孤儿拒绝、保存前后 SHA、独占创建、目录跨项目禁止、回执不可能代表下载授权、检查点字节漂移和目录链接等。**截至 GitHub 提交时，这 22 项尚未在用户 Windows 执行**；不能把旧 33 项测试或 12 只恢复的用户实测结果当成这 22 项新测试已过。
 
 下一步只运行该新模块 **22 项测试 + 完整只读审计**，观察 \`verified_recovered_count=12\`、\`isolated_for_manual_review_count=0\` 与仅三只下一批清单；如确认输出无异常，可以另行显式生成项目内不可覆盖的检查点，之后再审查后续三只受控 SDK 下载策略。禁止自动或大规模启动剩余 5,203 只的历史下载。
+
+
+## 2026-11-29：真实 55/55 验收、12/12 原生 241 核对、SHA 检查点落盘；新增旧检查点现场新鲜度审计
+
+用户 Windows 实机固定 SHA \`26b1c4d96c105bb896924a8ab92c1c902f4fdd78\` 本轮输出：
+- 三重 SHA/候选 13/13、恢复索引 20/20、断点隔离审计 22/22，**55/55 合成测试 PASS**；
+- 2026-11-13 原 5,215 股票日 SHA 账本再次验证，之前恢复的 **12 只完整 241 根 DAT ↔ 私有候选均复核通过**，异常隔离 0、QMT 历史下载 0；
+- 下一批严格 169 根 suffix、少 09:30–10:41 72 根：\`000008.SZ\` DAT SHA \`3e7a9f2e9cb43a8bb516fce535310a83ed9e91f9f530dde234a084b815b568fb\`、\`000009.SZ\` SHA \`e6a1ad2f84e453448e19eef91163ec96bd34d2492659d7f354c3503144c0576d\`、\`000010.SZ\` SHA \`16e278c0592ec6a0847671acd9a63a3671cbd7bc8a8031b417d28c0ada3039f5\`。这些 SHA 是当时实测的当前 DAT，不是永久不变的许可。
+- 在本项目私有目录 \`D:\ChatGPT\AStockDataTools\ParquetLiveSync\work\qmt_paid241_nov13_api_refetch\batch-plans\` **独占创建** \`nov13-resume-32297cdfbf8e87474aa0ab45454240cde4087953d20b40fd85f374f1839e88d2.json\`，文件 SHA \`32297cdfbf8e87474aa0ab45454240cde4087953d20b40fd85f374f1839e88d2\`，二次字节复核成功，\`original_DAT_plan_freshness_recheck_required=true\`。旧实盘 240 月 SHA \`606a5773f5d2298b1928016d6d599953c4ed6ce9a191feb5586453bcc5bba83d\` 未变化；\`market_files_written=false\`、\`QMT_cache_modified_by_this_process=false\`。累计 12/5,215，余 **5,203** 原账本股票日需要补证（这是数量差，不代表均可下载或实际都为169 suffix）。
+
+**本轮新增而未在 Windows 实测（仅 GitHub 提交、静态审查）：**
+- \`qmt_paid241_nov13_resume_audit_readonly.py\` 新增 \`verify_checkpoint_fresh(...)\` 和 CLI \`--verify-checkpoint-fresh <原文件名>\`。首先用 \`check_checkpoint\` SHA 验证以前独占写的原回执，再复读并验证字节，调用**全新独立只读现场审计**（原 SHA-pin 月账本、全部备份及候选、当前物理 241 DAT、下一批严格 169 DAT SHA）；必须完整 JSON 逐字段与原回执相等且 3/3 选择、异常隔离为0，才给出 \`PRIVATE_CHECKPOINT_MATCHES_FRESH_READONLY_AUDIT\`。任何 DAT 变化、异常股票、候选 SHA 变化、旧月账本漂移、短缺候选或检查点损坏均硬失败，不修改旧回执。
+- 原 \`--check-checkpoint\` **只验文件内容**，照旧标记未复核新鲜度；新的 \`--verify-checkpoint-fresh\` **只做实时只读审计**，会标注 \`freshness_is_instantaneous_not_download_authorization=true\`。两者均无法作为 QMT 下载授权，之后独立 API 下载仍要求双重命令开关与现时 DAT SHA pin、原旧账本复核和 preimage 独占保护。
+- 断点测试增加 **11 项**，从 22 增至 33；总专项 **13+20+33=66** 计划在用户 Windows 实测。新增覆盖完全匹配、DAT SHA 漂移、已恢复候选 SHA 漂移、失败隔离、旧月 SHA 拒绝、扫描上限不匹配、未选满三只时不可宣称就绪、旧文件篡改、无文件写入、CLI 路由与**禁止历史重取 API**。
+
+严格限定在 \`CrazyA1ice/AStockDataTools\`，PR #297 仍 Open Draft；没有跨项目目录操作、没有 GitHub Actions、没有自动改写 Parquet/H5、没有启动下三只 QMT 缓存下载、没有本次所新增测试的实机通过声明。

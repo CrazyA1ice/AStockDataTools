@@ -82,6 +82,18 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 
 批次流程先做固定 3 锚点 **2026-10-14～2026-11-27** 实机冒烟，验证 cache download → 私有 raw → 转换后的私有 241 → 只读 query。新 55 项 bulk 测试 + 17 项 overlay 测试只是提交的合成用例，**尚未在 Windows 实机运行，不能写 PASS**。一旦冒烟通过，批次扩至 10～20 股票，补充按 QMT 证券列表自动分批及每日增量、day 的独立单位校准/读取，逐步连接 BackTestPlatForm。正式购买数据 physical 迁移不是 P0 门槛。
 
+## 全市场当前沪深A股批次调度器（已提交，尚未实机验收）
+
+`ParquetLiveSync/qmt_backtest_catchup.py` 提供：
+- `--action plan`：**只读**调用 QMT `get_stock_list_in_sector("沪深A股")`，生成排序稳定的 SHA 计划，20 只/组；QMT 板块如未缓存或返回数量异常，阻断而不是声称全市场无数据。当前板块成分不是可证明的历史退市股票全集，BJ 暂不纳入本三锚点尺度校准。
+- `--action run --download --allow-qmt-cache-mutation --start-batch 0 --max-batches 1`：显式授权后执行有限数量的批次，调用受控 `1m/1d` 源采集、私有 241 对齐与已经校准的 1min overlay 构建；每组拥有不可覆盖的 manifest/回执，覆盖零合格 1min 时立即停止，不能把全市场空数据误报为完成。仅 QMT 客户端缓存和项目私有 work 写入，不修改购买原件。
+- `--action recover`：对当次已尝试但中断的批次仅重新读取缓存并重建私有收据，**禁止自动重新下载**。
+- `run-qmt-backtest-first.ps1`：默认 `inspect` 仅运行 85 项合成测试并通过只读缓存重新封存校准；显式 `-Mode download` 才对固定三只锚点运行 2026-10-14～11-27 的首批 QMT 缓存下载、私有暂存/校准与只读回测查询；`-Mode recover` 只读恢复本地 QMT 缓存。
+
+性能保护：正式 catch-up 单次先验证全局购买源 SHA 与校准回执，并将它在进程内复用，避免对 2026-09 约 2855 万行原文件为每组 20 股票重新做全文件哈希。
+
+**当前准确状态**：51 项此前 Windows PASS、三锚点 241/0ms/100/1 已真实验证；后续提交的 55 项 bulk + 17 项 overlay + 13 项 catchup = **85 项测试仅已编写，用户尚未回传本机结果**。脚本及 full-market 调度器未在 QMT 用户机器上真实执行；不能称“补齐到 11/27 已完成”。P0 完成仍以真实回测查询取得新股日和覆盖缺口账本为准。
+
 ## 5. 已有证据 / 本轮交付状态（不可夸大）
 
 - 本机 Windows 此前已验：2026-09-30 购买版 241 根、QMT 2026-11-12 旧物理 240 根、2026-11-13 私有 QMT 21/5215 个股日已恢复并独立核验；该专项已不再是 P0 工作主线。

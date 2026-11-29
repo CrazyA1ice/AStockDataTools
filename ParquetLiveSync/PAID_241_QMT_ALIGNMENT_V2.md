@@ -204,3 +204,18 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 用户本机在 SHA \`7274b0410542cea68c1917eca4820afb136f382b\` 实测账本批次专项 **20/20 PASS**，核心 API 补源专项 **22/22 PASS**。从实际 5,215 个被旧账本接纳的 11/13 股票日中，筛选了 \`000002.SZ\`、\`000006.SZ\`、\`000007.SZ\` 作为下一批严格 169 后缀；三个真实 API 历史重取均得到原生完整 241 根，QMT API 和指定 DAT 双回读逐根六字段一致，旧 DAT SHA 更新、原备份 SHA 在项目内私有空间保留、每只独立候选 SHA JSONL 已产生，旧物理 240 月 SHA 未改变。累计实际试点恢复 **12 / 5,215**（余 **5,203**），仍没有独立官方 DAY/购买源 241 语义认证，也没有正式月库迁移。
 
 **新的最高优先级 Windows 路径约束**：任何下一阶段临时目录、历史回填备份、独立 Git worktree、下载文件、脚本缓存、测试目录必须位于其拥有项目（本项目 \`D:\ChatGPT\AStockDataTools\worktrees\` 或 \`D:\ChatGPT\AStockDataTools\ParquetLiveSync\work\`）中，绝不能再直接生成 \`D:\ChatGPT\AStockDataTools-*\` 兄弟目录。遵守根目录 \`AGENTS.md\`。原 A460 已完成 22 个注册工作树迁移，其他明确列出的 16 个遗留辅助目录由 AStockResearchLab A461 的定向、安全项目内搬迁工具处理；移动用户真实 Windows 目录与 GitHub 文档提交不同，必须有本机执行回执才能报告本地已整理完成。禁止为了清目录删除源备份、DAT 或购买行情。
+
+
+## 2026-11-29：修正目录整理的项目归属（只在 AStockDataTools）
+
+用户明确指出：本轮会话是行情项目 \`CrazyA1ice/AStockDataTools\`，不能因为本机 \`D:\ChatGPT\` 根目录有附属文件夹，就切换到 \`AStockResearchLab\` 等其他项目继续研发或要求执行它们的命令。此前跨项目整理偏离本轮范围，**不再执行或推进其他项目的清理任务**。之前发生在其他项目独立功能分支上的提交不是本行情项目的修复，未合并其它主分支。
+
+本行情仓库新增 \`tools/rehome_astockdatatools_root_siblings.py\`，目标**仅四个**来自本机先前 A460 只读回执、确切命名的 \`AStockDataTools-*\` 根目录遗留辅助文件夹：
+\`AStockDataTools-ManualBackup\`、\`AStockDataTools-PR243-rollback-20261125\`、\`AStockDataTools-ScheduleBackup\`、\`AStockDataTools-UntrackedBackup\`。
+原先 Git-registered 外部工作树已被 A460 跨项目本机整理回执确认为移动，本轮不再尝试处理那 22 个已移的目录，尤其不动其他项目。
+
+该新脚本的默认执行是完全只读 \`--root D:\ChatGPT\` 的预检，并且**仅在本机另行指定 \`--apply\` 后**才移动原始目录；工作树用 Git 的 \`worktree move\` 而非裸移动，自包含私有备份/独立仓库按同盘目录改名迁入 \`D:\ChatGPT\AStockDataTools\.local\root-siblings\<原目录名>\`，全部检查来源 Git 注册、链接/联接点、目录碰撞和内容树 SHA 前后相等，保留 Git HEAD、不删除备份、不覆盖、不处理未知新目录。禁止迁移包含嵌套 \`.git\` 指针的目录以免破坏未知 Git 归属。私有 \`.git/info/exclude\` 更新仅作用于 AStockDataTools 主库，用以忽略项目内部 \`/.local/\` 和 \`/worktrees/\`；\`.gitignore\` 分支规则同步更新。报告中明确 \`root_remaining_known_siblings\` 与 \`unclassified_root_siblings_not_touched\`。
+
+新增 **16 项合成 Git 目录搬迁安全测试**，专测原备份内容保留、两步执行、已知四目录归属、其他项目完全不动、注册工作树、独立仓库、SHA 和碰撞、链接、重复执行、脱敏、嵌套 Git 等。**代码已在 GitHub 本分支提交，仍待真实 Windows 主机运行测试和独立命令执行；不应声称根目录已经清理完毕。**
+
+行情主线仍为 11/13 QMT 原生 241 补源：用户上一批本机实测 20+22=42/42 PASS，继九只已修复之后，\`000002.SZ\`、\`000006.SZ\`、\`000007.SZ\` 三只继续 3/3 成功，累计 **12 / 5,215**（余 **5,203**）；生产月库不写、独立日线/购入 241 校验尚未通过、PR 继续 Draft。

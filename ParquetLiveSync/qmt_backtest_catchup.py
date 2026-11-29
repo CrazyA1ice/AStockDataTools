@@ -149,6 +149,9 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
                         for x in overlay["results"])
             bad = sum(x["status"] == "ISOLATED"
                       for x in overlay["results"])
+            # A broken 1m endpoint must not silently churn through
+            # hundreds of remaining batches just because 1d worked.
+            B.require(count > 0, "CATCHUP_ZERO_CALIBRATED_1MIN_STOP_NO_RETRY")
             batch_report = {
                 "format": FORMAT, "status": "BATCH_PRIVATE_EVIDENCE_WRITTEN",
                 "index": index, "stocks": stocks, "plan_sha256": sha,

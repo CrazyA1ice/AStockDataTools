@@ -188,6 +188,52 @@ def check_checkpoint(work, name):
             "market_files_written": False}
 
 
+def verify_checkpoint_fresh(root, workspace, datadir, work, name, *,
+                            reader=None, next_count=3, scan_limit=100):
+    """Compare an immutable old receipt to a NEW independent live read-only audit.
+
+    Both stages remain read-only; no checkpoint can grant permission to download
+    or bypass the source DAT preflight required by a separate API recovery run.
+    Recovered candidate and DAT SHA identities, all quarantined exceptions,
+    original ledger identity, and next-stock source SHA are compared in full.
+    """
+    saved = check_checkpoint(work, name)
+    file = Path(work) / "batch-plans" / name
+    # Recheck bytes after the first check (avoid using unchecked changed bytes).
+    require(F.sha_file(file) == saved["checkpoint_sha256"],
+            "RESUME_CHECKPOINT_SHA_DRIFT")
+    prior = json.loads(file.read_text(encoding="utf-8"))
+    require(type(prior) is dict and prior.get("format") == FORMAT
+            and prior.get("QMT_history_download_called") is False
+            and prior.get("market_files_written") is False
+            and prior.get("legacy_month_replacement_authorized") is False
+            and prior.get("saved_checkpoint_is_never_download_authorization") is True,
+            "RESUME_CHECKPOINT_CONTENT_INVALID")
+    current = audit(root, workspace, datadir, work, reader=reader,
+                    next_count=next_count, scan_limit=scan_limit,
+                    emit=lambda _: None)
+    require(current == prior, "RESUME_CHECKPOINT_STALE_SOURCES_OR_PLAN")
+    require(current["isolated_for_manual_review_count"] == 0
+            and current["next_batch_count"] == next_count
+            and current["next_batch_ready_for_separate_authorization"] is True,
+            "RESUME_CHECKPOINT_NEXT_BATCH_NOT_READY")
+    return {
+        "status": "PRIVATE_CHECKPOINT_MATCHES_FRESH_READONLY_AUDIT",
+        "checkpoint_sha256": saved["checkpoint_sha256"],
+        "verified_recovered_count": current["verified_recovered_count"],
+        "isolated_for_manual_review_count": 0,
+        "next_batch": current["next_batch"],
+        "legacy_month_sha_rechecked": True,
+        "recovered_private_evidence_rechecked": True,
+        "source_DAT_sha_rechecked": True,
+        "freshness_is_instantaneous_not_download_authorization": True,
+        "QMT_history_download_called": False,
+        "QMT_cache_modified_by_this_process": False,
+        "market_files_written": False,
+        "legacy_month_replacement_authorized": False,
+    }
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--root", type=Path, required=True)
@@ -196,11 +242,20 @@ def main(argv=None):
     cli.add_argument("--work", type=Path, default=F.ROOT)
     cli.add_argument("--next-count", type=int, default=3)
     cli.add_argument("--scan-limit", type=int, default=100)
-    cli.add_argument("--save-checkpoint", action="store_true")
-    cli.add_argument("--check-checkpoint")
+    exclusive = cli.add_mutually_exclusive_group()
+    exclusive.add_argument("--save-checkpoint", action="store_true")
+    exclusive.add_argument("--check-checkpoint")
+    exclusive.add_argument("--verify-checkpoint-fresh")
     args = cli.parse_args(argv)
     try:
-        if args.check_checkpoint is not None:
+        if args.verify_checkpoint_fresh is not None:
+            result = verify_checkpoint_fresh(
+                args.root, args.workspace, args.data_dir, args.work,
+                args.verify_checkpoint_fresh, next_count=args.next_count,
+                scan_limit=args.scan_limit)
+            print("QMT_NOV13_FRESH_CHECKPOINT=" +
+                  json.dumps(result, sort_keys=True))
+        elif args.check_checkpoint is not None:
             result = check_checkpoint(args.work, args.check_checkpoint)
             print("QMT_NOV13_SAVED_CHECKPOINT=" + json.dumps(result, sort_keys=True))
         else:
@@ -228,6 +283,8 @@ def main(argv=None):
             "RESUME_CHECKPOINT_FILE_INVALID",
             "RESUME_CHECKPOINT_SHA_DRIFT",
             "RESUME_CHECKPOINT_CONTENT_INVALID",
+            "RESUME_CHECKPOINT_STALE_SOURCES_OR_PLAN",
+            "RESUME_CHECKPOINT_NEXT_BATCH_NOT_READY",
         }
         print(json.dumps({
             "status": "NOV13_RESUME_AUDIT_REVIEW_REQUIRED",

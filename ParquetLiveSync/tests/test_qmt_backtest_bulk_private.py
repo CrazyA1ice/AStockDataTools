@@ -267,5 +267,94 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(minute[1]["volume"], 100)
 
 
+    def test_37_diagnose_exact_paid_241_without_mutation(self):
+        proof = B.overlap_clock_diagnostic(bars(self.day), self.day)
+        self.assertEqual(proof["native_clock_status"], "EXACT_NATIVE_241")
+        self.assertEqual(proof["qmt_cached_minute_count"], 241)
+        self.assertTrue(proof["complete_241_source"])
+        self.assertEqual(proof["missing_241_clock_count"], 0)
+
+    def test_38_diagnose_240_missing_opening_not_fabricated(self):
+        source = bars(self.day)[1:]
+        proof = B.overlap_clock_diagnostic(source, self.day)
+        self.assertEqual(proof["native_clock_status"], "REAL_240_MISSING_0930")
+        self.assertEqual(proof["first_clock"], "09:31")
+        self.assertEqual(proof["last_clock"], "15:00")
+        self.assertEqual(proof["missing_clock_first_eight"], ["09:30"])
+        self.assertEqual(proof["missing_241_clock_count"], 1)
+        self.assertFalse(proof["complete_241_source"])
+
+    def test_39_diagnose_169_suffix_72_missing(self):
+        proof = B.overlap_clock_diagnostic(bars(self.day)[-169:], self.day)
+        self.assertEqual(proof["qmt_cached_minute_count"], 169)
+        self.assertEqual(proof["missing_241_clock_count"], 72)
+        self.assertEqual(proof["first_clock"], "10:42")
+        self.assertEqual(proof["last_clock"], "15:00")
+        self.assertEqual(proof["native_clock_status"], "PARTIAL_OR_OFFGRID_NOT_241")
+
+    def test_40_diagnose_empty_cache(self):
+        proof = B.overlap_clock_diagnostic([], self.day)
+        self.assertEqual(proof["native_clock_status"], "NO_CACHED_MINUTES")
+        self.assertIsNone(proof["first_clock"])
+        self.assertEqual(proof["missing_241_clock_count"], 241)
+
+    def test_41_offgrid_diagnostic_has_no_fake_complete(self):
+        source = bars(self.day)
+        source[0]["datetime_cn"] = datetime(2026, 11, 13, 13, 0, tzinfo=B.CN).isoformat()
+        proof = B.overlap_clock_diagnostic(source, self.day)
+        self.assertEqual(proof["native_clock_status"], "PARTIAL_OR_OFFGRID_NOT_241")
+        self.assertEqual(proof["offgrid_clock_first_eight"], ["13:00"])
+        self.assertFalse(proof["complete_241_source"])
+
+    def test_42_240_overlap_calls_real_common_rows_but_does_not_authorize_241(self):
+        class CacheFrame:
+            columns = list(B.FIELDS)
+            def iterrows(self):
+                for ix, r in enumerate(bars(date(2026, 9, 30))[1:]):
+                    yield r["datetime_cn"], dict(r)
+        overlap_gate = {
+            "offset_ms": 0,
+            "volume": {"factor": 1.0},
+            "amount": {"factor": 1.0}
+        }
+        with patch.object(B, "read_qmt", return_value={"600000.SH": CacheFrame()}), \
+             patch("minute_paid_calibration.source_day_rows", return_value=({}, None, "abc")), \\
+             patch("qmt_1m_pipeline.overlap_calibrate", return_value=overlap_gate) as fit:
+            result = B.run(Path(self.tmp.name), self.work,
+                           self.day, self.day, ["600000.SH"],
+                           action="overlap", emit=lambda _: None)
+        p = result["proof"]["600000.SH"]
+        self.assertEqual(p["status"], "OVERLAP_MEASURED_NOT_COMPLETE_241")
+        self.assertEqual(p["qmt_cached_minute_count"], 240)
+        self.assertFalse(p["native_241_paid_timestamp_ready"])
+        self.assertFalse(p["purchased_241_append_authorized"])
+        self.assertEqual(len(fit.call_args.args[1]), 240)
+
+    def test_43_incomplete_overlap_reports_count_no_unverified_gate(self):
+        class CacheFrame:
+            columns = list(B.FIELDS)
+            def iterrows(self):
+                for r in bars(date(2026, 9, 30))[-169:]:
+                    yield r["datetime_cn"], dict(r)
+        with patch.object(B, "read_qmt", return_value={"600000.SH": CacheFrame()}):
+            result = B.run(Path(self.tmp.name), self.work,
+                           self.day, self.day, ["600000.SH"],
+                           action="overlap", emit=lambda _: None)
+        p = result["proof"]["600000.SH"]
+        self.assertEqual(p["status"], "READONLY_SOURCE_GRID_DIAGNOSIS_ONLY")
+        self.assertEqual(p["missing_241_clock_count"], 72)
+        self.assertNotIn("gate", p)
+
+    def test_44_missing_overlap_cache_reported_not_failed_as_241(self):
+        with patch.object(B, "read_qmt", return_value={}):
+            result = B.run(Path(self.tmp.name), self.work,
+                           self.day, self.day, ["600000.SH"],
+                           action="overlap", emit=lambda _: None)
+        p = result["proof"]["600000.SH"]
+        self.assertEqual(p["native_clock_status"], "NO_CACHED_MINUTES")
+        self.assertEqual(p["qmt_cached_minute_count"], 0)
+        self.assertEqual(p["status"], "READONLY_SOURCE_GRID_DIAGNOSIS_ONLY")
+
+
 if __name__ == "__main__":
     unittest.main()

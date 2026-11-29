@@ -164,6 +164,27 @@ class NineDayNativeLocalTests(unittest.TestCase):
         self.assertEqual([r["bars"] for r in item["dates"]], [241, 240])
         self.assertFalse(output["migration_apply_authorized"])
 
+    def test_12a_unsupported_sdk_shape_not_claimed_as_empty_date(self):
+        self.execute([], reader=lambda **_: {"unknown": object()})
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(
+            item["status"], "NATIVE_LOCAL_UNSUPPORTED_SDK_RETURN_NOT_CERTIFIED")
+        self.assertEqual(item["dates"], [])
+
+    def test_12b_native_dat_symbol_qualified_filename_variant(self):
+        alternate = self.source.with_name(self.code + ".DAT")
+        self.source.rename(alternate)
+        self.execute(raw(self.day))
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["full_241_grid_date_count"], 1)
+        self.assertTrue(alternate.is_file())
+
+    def test_12c_two_native_dat_variants_ambiguous_and_rejected(self):
+        alternate = self.source.with_name(self.code + ".DAT")
+        alternate.write_bytes(b"another native file")
+        with self.assertRaisesRegex(ValueError, "DUPLICATE_DAT_VARIANTS"):
+            self.execute(raw(self.day))
+
     def test_12_source_symlink_is_never_read(self):
         with patch.object(Path, "is_symlink", autospec=True,
                           side_effect=lambda target: target == self.source):

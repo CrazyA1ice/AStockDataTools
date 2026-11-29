@@ -175,11 +175,56 @@ def verify_completed_batch(work, start, end, plan_sha, plan_file,
     return coverage
 
 
+def status_pinned(work, start, end, plan, sha):
+    """Read-only SHA-checkpoint roll-up; no QMT connection or history download."""
+    folder = B.check_work(work) / "coverage"
+    B.require(not folder.is_symlink(), "CATCHUP_COVERAGE_DIR_LINKED")
+    plan_file = folder / f"catchup-{start:%Y%m%d}-{end:%Y%m%d}.json"
+    completed = 0
+    complete_1m = 0
+    independent_1d = 0
+    calibrated_1m = 0
+    day_holes = 0
+    minute_holes = 0
+    first_missing = None
+    for i, stocks in enumerate(plan["batches"]):
+        receipt_path = folder / f"batch-{sha[:16]}-{i:04d}.json"
+        if not receipt_path.exists():
+            if first_missing is None:
+                first_missing = i
+            continue
+        coverage = verify_completed_batch(
+            work, start, end, sha, plan_file, i, stocks, receipt_path)
+        completed += 1
+        complete_1m += coverage["native_1m_complete_stockdays"]
+        independent_1d += coverage["qmt_1d_observed_stockdays"]
+        calibrated_1m += coverage["calibrated_overlay_1min_stockdays"]
+        day_holes += coverage["qmt_1d_gap_stockdays"]
+        minute_holes += coverage["native_1m_gap_stockdays"]
+    return {
+        "status": "CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY",
+        "plan_sha256": sha,
+        "universe_stocks": len(plan["stocks"]),
+        "total_batches": len(plan["batches"]),
+        "completed_batches_verified": completed,
+        "remaining_batches": len(plan["batches"]) - completed,
+        "next_unfinished_batch_index": first_missing,
+        "verified_native_1m_stockdays": complete_1m,
+        "verified_independent_qmt_1d_stockdays": independent_1d,
+        "verified_calibrated_1min_stockdays": calibrated_1m,
+        "qmt_1d_gap_stockdays_in_completed_batches": day_holes,
+        "native_1m_gap_stockdays_in_completed_batches": minute_holes,
+        "sector_snapshot_not_historical_complete": True,
+        "qmt_history_download_called": False,
+        "market_files_written": False,
+    }
+
+
 def run(root, work, start, end, *, action="plan", start_batch=0,
         max_batches=1, download=False, allow_cache_mutation=False,
         reader=None, minimum=4000, expected_plan_sha=None,
         use_pinned_plan=False, emit=print):
-    B.require(action in ("plan", "run", "recover"), "CATCHUP_ACTION_UNKNOWN")
+    B.require(action in ("plan", "status", "run", "recover"), "CATCHUP_ACTION_UNKNOWN")
     B.require(not download or (action == "run" and allow_cache_mutation),
               "CATCHUP_DOWNLOAD_EXPLICIT_TWO_FLAGS")
     B.require(not allow_cache_mutation or download,
@@ -203,6 +248,9 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
                                                   ensure_ascii=False))
     if action == "plan":
         return overview
+    if action == "status":
+        B.require(use_pinned_plan, "CATCHUP_STATUS_REQUIRES_PINNED_PLAN")
+        return status_pinned(work, start, end, plan, sha)
     B.require(start_batch < len(plan["batches"]), "CATCHUP_BATCH_INDEX_TOO_LARGE")
     if reader is None:
         from xtquant import xtdata as reader
@@ -319,7 +367,7 @@ def main(argv=None):
                     default=date(2026, 10, 14))
     ap.add_argument("--end", type=date.fromisoformat,
                     default=date(2026, 11, 27))
-    ap.add_argument("--action", choices=("plan", "run", "recover"), default="plan")
+    ap.add_argument("--action", choices=("plan", "status", "run", "recover"), default="plan")
     ap.add_argument("--start-batch", type=int, default=0)
     ap.add_argument("--max-batches", type=int, default=1)
     ap.add_argument("--expected-plan-sha256")

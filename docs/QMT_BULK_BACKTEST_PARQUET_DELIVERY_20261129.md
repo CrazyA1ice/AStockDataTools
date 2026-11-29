@@ -129,6 +129,19 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 
 下一工作仍是根据真实连续批次缺口/执行效率优化批次吞吐，并实现 QMT 1d 独立校准与日增量自动更新。原购买市场 Parquet/H5、旧 240 物理月和已存私有档均不删除、不迁移、不覆盖；不使用 GitHub Actions。
 
+## 2026-11-29 23:08 用户本机进展：全市场已完成 76/262 批
+
+用户 Windows 固定上一提交 `fc98b9f0802b5a238c0b27721dc2e9bcb38741f2` 第二次连续执行结果：
+
+- **108/108 项当时的离线合成测试 PASS**。启动前回执已核验 26/262 批，完成 520 只股票，原生 1m 完整股日 **16,907**、独立 QMT 1d **17,072**、QMT 1d 缺口 **88**。之后连续执行第 26～75 批共 **50 批**、1000 个股票账户，`QMT_PINNED_CONTINUOUS_BATCH_PASS` 输出确认 **50/50 批实际完工**，没有自动重做旧批次。
+- 本阶段累计 **76/262 批、1520/5225 只股票已尝试**，覆盖当前静态沪深 A 股板块计划约 29%。隔离情况：此前 4 只 + 本轮新增 8 只 = **12 只隔离**，故 **1508 只股票拥有至少一个已校准 1min 私有股日分片**；此计数不是“1508 只每个交易日皆有数据”。源 H5/购买 Parquet/旧240库仍无正式写操作。
+- 上传的控制台长日志有第 65–67 批输出折叠，尽管最终确认 `completed_batch_indices=[26..75]`，**不能用日志可见部分推断精确全量分钟/日线股日覆盖率与全部隔离证券代码**。应使用固定计划 + 76 份 SHA 校验回执重新统计。
+- 剩余 **186 批、3705 只当前板块快照股票**，继续使用原始计划 SHA256 `5046ad9c3a5b9025dc2496f9a2a4475c3cc768d3668258f77e79840308817b59`，不变动任何已完成数据。
+
+据此新版本把 `qmt_backtest_catchup.py --action status --use-pinned-plan` 扩展为一次只读严格校验并汇总全部 completed receipt，准确列出 **verified_stock_shards、calibrated_stock_shards、isolated_stock_shards、isolated_stocks（含 batch_index、code、reason）**，同时汇总 **expected_stockdays_if_continuously_listed、calibrated_1min_gap_stockdays_in_completed_batches、QMT 1d 真实缺口**。隔离股票日不自动伪造或覆写。对应 PowerShell 连续入口 `run-qmt-backtest-continuous.ps1` 将打印详细隔离信息，进入下一轮前复核 SHA 后按原有不可变计划安全继续。
+
+新代码源测试 **55 bulk + 17 overlay + 30 catchup + 8 stockday = 110 项（仅编写，还没有本机回传110/110 PASS）**。此前 108/108 PASS 仅适用于上一版本。继续执行时应先实机验证新 110 项，再根据实际情况从第 76 批开始；失败不重下，用原始尝试凭据只读恢复；最大批次由用户 Windows 前台任务显式参数控制。
+
 ## 5. 已有证据 / 本轮交付状态（不可夸大）
 
 - 本机 Windows 此前已验：2026-09-30 购买版 241 根、QMT 2026-11-12 旧物理 240 根、2026-11-13 私有 QMT 21/5215 个股日已恢复并独立核验；该专项已不再是 P0 工作主线。

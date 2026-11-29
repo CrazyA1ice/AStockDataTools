@@ -122,8 +122,12 @@ def classify(project, source, registered):
                            check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if p.returncode == 0:
             orig = p.stdout.decode("utf-8", errors="strict").strip().lower().replace("\\","/")
-            guard(orig.endswith("/astockdatatools.git") or
-                  orig.endswith("/astockdatatools"),
+            # Require the actual CrazyA1ice owner, not another repo with
+            # the same terminal project name.
+            guard(orig.endswith("/crazya1ice/astockdatatools.git") or
+                  orig.endswith("/crazya1ice/astockdatatools") or
+                  orig.endswith(":crazya1ice/astockdatatools.git") or
+                  orig.endswith(":crazya1ice/astockdatatools"),
                   "REHOME_INDEPENDENT_REMOTE_OWNER_MISMATCH")
         elif source.name not in (
             "AStockDataTools-ManualBackup", "AStockDataTools-ScheduleBackup",
@@ -131,6 +135,25 @@ def classify(project, source, registered):
             raise ValueError("REHOME_UNKNOWN_INDEPENDENT_CLONE_OWNER")
         return "INDEPENDENT_GIT_BACKUP"
     return "PROJECT_SCRATCH_OR_BACKUP"
+
+
+def local_exclude(project):
+    """Only edit the owning repository's untracked .git/info/exclude."""
+    file = project/".git"/"info"/"exclude"
+    guard(kind(file) in ("file", "missing"), "REHOME_GIT_EXCLUDE_UNSAFE")
+    before = file.read_bytes() if file.exists() else b""
+    lines = set(before.splitlines())
+    added = [line for line in (b"/worktrees/", b"/.local/")
+             if line not in lines]
+    if not added:
+        return
+    with file.open("ab") as stream:
+        if before and not before.endswith((b"\r", b"\n")):
+            stream.write(b"\n")
+        for line in added:
+            stream.write(line + b"\n")
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def inventory(root):
@@ -186,6 +209,7 @@ def run(root, *, apply=False, emit=print):
             guard(kind(dest.parent) == "directory" and kind(dest) == "missing",
                   "REHOME_DESTINATION_ALREADY_EXISTS")
             original_head = git(project, "rev-parse", "HEAD")
+            local_exclude(project)
             if tp == "REGISTERED_GIT_WORKTREE":
                 git(project, "worktree", "move", str(src), str(dest))
                 guard(dest.resolve(strict=True) in worktrees(project),

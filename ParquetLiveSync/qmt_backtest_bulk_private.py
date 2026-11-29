@@ -83,6 +83,15 @@ def BATCH_ATTEMPTS_ROOT(work):
     return folder
 
 
+def batch_attempt_path(work, start, end, codes):
+    """Exactly the same immutable QMT 1m+1d download intent identity for recovery."""
+    codes = stock_list(codes)
+    identity = hashlib.sha256(canonical({
+        "window": [str(start), str(end)], "stocks": codes,
+        "periods": ["1m", "1d"]})).hexdigest()[:20]
+    return BATCH_ATTEMPTS_ROOT(work) / ("download-" + identity + ".json")
+
+
 def last_closed_day(now=None):
     stamp = now or datetime.now(CN)
     require(stamp.tzinfo is not None and stamp.utcoffset() is not None,
@@ -501,10 +510,7 @@ def run(root, work, start, end, codes, *, action="plan",
                 "BULK_QMT_BATCH_DOWNLOAD_API_MISSING")
         folder = BATCH_ATTEMPTS_ROOT(work)
         folder.mkdir(parents=True, exist_ok=True)
-        identity = hashlib.sha256(canonical({
-            "window": [str(start), str(end)], "stocks": codes,
-            "periods": ["1m", "1d"]})).hexdigest()[:20]
-        attempt = folder / ("download-" + identity + ".json")
+        attempt = batch_attempt_path(work, start, end, codes)
         _write_once(attempt, canonical({
             "format": FORMAT, "status": "QMT_DOWNLOAD_ATTEMPT_NOT_SUCCESS_RECEIPT",
             "window": [str(start), str(end)], "stocks": codes,

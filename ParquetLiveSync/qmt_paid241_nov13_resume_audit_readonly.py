@@ -38,6 +38,79 @@ def _reason(exc):
     return "RESUME_SOURCE_OR_SDK_REVIEW_REQUIRED"
 
 
+# A copied terminal log can omit entries from long JSON lines. The private
+# SHA-pinned receipt is the evidence; never trust a claimed scalar count
+# unless all saved detail rows and symbol identities match exactly.
+STOCK = re.compile(r"^[0-9]{6}\.(SH|SZ)$")
+HEX64 = re.compile(r"^[a-f0-9]{64}$")
+
+
+def validate_receipt_structure(report):
+    """Check content semantics, not merely the filename's SHA-256 digest."""
+    require(type(report) is dict
+            and report.get("format") == FORMAT
+            and report.get("status") == "PRIVATE_NOV13_RESUME_AUDIT_READONLY"
+            and report.get("date") == B.DAY
+            and report.get("old_240_month_sha256") == B.MONTH_SHA
+            and type(report.get("old_240_ledger_stockdays")) is int
+            and report["old_240_ledger_stockdays"] == 5215
+            and report.get("saved_checkpoint_is_never_download_authorization") is True
+            and report.get("scan_is_bounded_not_full_ledger") is True
+            and report.get("QMT_history_download_called") is False
+            and report.get("QMT_cache_modified_by_this_process") is False
+            and report.get("market_files_written") is False
+            and report.get("legacy_month_replacement_authorized") is False
+            and report.get("independent_official_day_verified") is False
+            and report.get("purchased_241_semantics_verified") is False,
+            "RESUME_CHECKPOINT_CONTENT_INVALID")
+    parts = (
+        ("verified_recovered", "verified_recovered_count"),
+        ("isolated_for_manual_review", "isolated_for_manual_review_count"),
+        ("next_batch", "next_batch_count"),
+    )
+    identities = []
+    for key, count_key in parts:
+        rows = report.get(key)
+        count = report.get(count_key)
+        require(type(rows) is list and type(count) is int
+                and len(rows) == count,
+                "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH")
+        symbols = []
+        for entry in rows:
+            require(type(entry) is dict
+                    and type(entry.get("stock")) is str
+                    and STOCK.fullmatch(entry["stock"]) is not None,
+                    "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH")
+            symbols.append(entry["stock"])
+        require(len(set(symbols)) == len(symbols),
+                "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH")
+        identities.extend(symbols)
+    require(len(set(identities)) == len(identities)
+            and len(report["verified_recovered"]) <= 5215
+            and 0 <= len(report["next_batch"]) <= MAX_NEXT,
+            "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH")
+    for item in report["verified_recovered"]:
+        require(item.get("native_241_bars_verified") == 241,
+                "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH")
+    for item in report["next_batch"]:
+        require(type(item.get("source_sha256")) is str
+                and HEX64.fullmatch(item["source_sha256"]) is not None
+                and item.get("exact_169_suffix_verified") is True
+                and item.get("missing_0930_to_1041") == 72,
+                "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH")
+    ready = report.get("next_batch_ready_for_separate_authorization")
+    require(type(ready) is bool
+            and (not ready or (len(report["isolated_for_manual_review"]) == 0
+                               and len(report["next_batch"]) >= 1)),
+            "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH")
+    return {
+        "verified_recovered_detail_rows": len(report["verified_recovered"]),
+        "isolated_detail_rows": len(report["isolated_for_manual_review"]),
+        "next_batch_detail_rows": len(report["next_batch"]),
+        "verified_unique_stock_count": len(report["verified_recovered"]),
+    }
+
+
 def audit(root, workspace, datadir, work, *, reader=None, next_count=3,
           scan_limit=100, emit=print):
     require(type(next_count) is int and 1 <= next_count <= MAX_NEXT,
@@ -140,6 +213,7 @@ def save_checkpoint(work, report):
             and report.get("market_files_written") is False
             and report.get("legacy_month_replacement_authorized") is False,
             "RESUME_CHECKPOINT_REPORT_INVALID")
+    validate_receipt_structure(report)
     folder = root / "batch-plans"
     F._no_symlink_parents(folder)
     folder.mkdir(exist_ok=True)
@@ -171,14 +245,10 @@ def check_checkpoint(work, name):
             "RESUME_CHECKPOINT_FILE_INVALID")
     require(F.sha_file(file) == match.group(1), "RESUME_CHECKPOINT_SHA_DRIFT")
     result = json.loads(file.read_text(encoding="utf-8"))
-    require(type(result) is dict and result.get("format") == FORMAT
-            and result.get("old_240_month_sha256") == B.MONTH_SHA
-            and result.get("market_files_written") is False
-            and result.get("QMT_history_download_called") is False
-            and result.get("saved_checkpoint_is_never_download_authorization") is True,
-            "RESUME_CHECKPOINT_CONTENT_INVALID")
+    checked = validate_receipt_structure(result)
     return {"status": "PRIVATE_CHECKPOINT_BYTES_VERIFIED_NOT_CURRENT_PLAN",
             "checkpoint_sha256": match.group(1),
+            **checked,
             "verified_recovered_count": result["verified_recovered_count"],
             "isolated_for_manual_review_count":
                 result["isolated_for_manual_review_count"],
@@ -283,6 +353,7 @@ def main(argv=None):
             "RESUME_CHECKPOINT_FILE_INVALID",
             "RESUME_CHECKPOINT_SHA_DRIFT",
             "RESUME_CHECKPOINT_CONTENT_INVALID",
+            "RESUME_CHECKPOINT_EVIDENCE_COUNT_MISMATCH",
             "RESUME_CHECKPOINT_STALE_SOURCES_OR_PLAN",
             "RESUME_CHECKPOINT_NEXT_BATCH_NOT_READY",
         }

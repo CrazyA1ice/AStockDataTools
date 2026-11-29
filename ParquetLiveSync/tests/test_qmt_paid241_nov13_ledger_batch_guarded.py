@@ -156,6 +156,8 @@ class LedgerBatchTests(unittest.TestCase):
                          set(self.codes[:3])|set(M.F.ALLOWED))
         self.assertTrue(kwargs["download"])
         self.assertTrue(kwargs["allow_cache_mutation"])
+        self.assertEqual(kwargs["expected_source_shas"],
+                         {code: "b"*64 for code in self.codes[:3]})
         self.assertFalse(result["legacy_month_replacement_authorized"])
 
     def test_12_api_return_2_of_3_is_hard_failure(self):
@@ -169,7 +171,7 @@ class LedgerBatchTests(unittest.TestCase):
         with patch.object(M.F,"run",return_value={
                      "codes_with_exact_241_post_refetch":3}), patch.object(
                          M.R,"verify_legacy_snapshot_unchanged",
-                         side_effect=[True, ValueError("RECONCILE_LEGACY_MONTH_SHA_CHANGED")]):
+                         side_effect=[True, True, ValueError("RECONCILE_LEGACY_MONTH_SHA_CHANGED")]):
             with self.assertRaisesRegex(ValueError,
                                          "RECONCILE_LEGACY_MONTH_SHA_CHANGED"):
                 self.demo(download=True, allow_cache_mutation=True)

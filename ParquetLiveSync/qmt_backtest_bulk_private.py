@@ -90,7 +90,7 @@ def last_closed_day(now=None):
 def requested_window(start, end, now=None):
     require(isinstance(start, date) and isinstance(end, date)
             and DEFAULT_START <= start <= end <= last_closed_day(now)
-            and (end - start).days <= 35,
+            and (end - start).days <= 62,
             "BULK_WINDOW_NOT_CLOSED_OR_TOO_LONG")
     return start, end
 
@@ -162,14 +162,15 @@ def eligible_minute_days(rows, calendar):
 def normalize_daily(frame, code, calendar):
     from qmt_1m_probe import parse_time
     calendar = set(calendar)
-    accepted, rejected = {}, {}
+    accepted, rejected, seen = {}, {}, set()
     if frame is None or not hasattr(frame, "iterrows"):
         return {}, {d.isoformat(): "NO_DAILY_DATA" for d in calendar}
     require(set(FIELDS).issubset(set(frame.columns)), "BULK_QMT_DAY_FIELDS_MISSING")
     for index, item in frame.iterrows():
         day = parse_time(item["time"] if "time" in frame.columns else index).date()
         require(day in calendar, "BULK_QMT_DAY_OUTSIDE_CALENDAR")
-        require(day not in accepted, "BULK_QMT_DAY_DUPLICATE")
+        require(day not in seen, "BULK_QMT_DAY_DUPLICATE")
+        seen.add(day)
         vals = {key: float(item[key]) for key in FIELDS}
         if (any(not math.isfinite(v) for v in vals.values())
                 or min(vals[k] for k in FIELDS[:4]) <= 0
@@ -321,10 +322,12 @@ def run(root, work, start, end, codes, *, action="plan",
                   "market_files_written": False, **paid}
         emit("QMT_BACKTEST_BULK_PLAN=" + json.dumps(result, sort_keys=True))
         return result
+    if action == "stage":
+        require(download and allow_cache_mutation, "BULK_STAGE_REQUIRES_DOWNLOAD_AUTH")
     if xtdata is None:
         from xtquant import xtdata
     if action == "overlap":
-                from minute_paid_calibration import source_day_rows
+        from minute_paid_calibration import source_day_rows
         from qmt_1m_pipeline import overlap_calibrate
         anchor_day = date(2026, 9, 30)
         raw = read_qmt(xtdata, codes, "1m", anchor_day, anchor_day)

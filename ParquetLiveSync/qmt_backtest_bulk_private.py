@@ -380,8 +380,12 @@ def run(root, work, start, end, codes, *, action="plan",
         for code in codes:
             try:
                 if period == "1m":
-                    bars = normalize_frame(sources.get(code), code, start, end)
+                    frame = sources.get(code)
+                    bars = [] if frame is None else normalize_frame(frame, code, start, end)
                     accepted, rejected = eligible_minute_days(bars, calendar)
+                    if frame is None:
+                        rejected = {str(day): "QMT_SOURCE_SYMBOL_MISSING"
+                                    for day in calendar}
                     rows = minute_records(accepted, code)
                 else:
                     accepted, rejected = normalize_daily(sources.get(code), code, calendar)

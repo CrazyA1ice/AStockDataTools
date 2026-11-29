@@ -239,5 +239,23 @@ class NativeBatchTests(unittest.TestCase):
         self.assertEqual(original.read_bytes(), content)
 
 
+    def test_22_one_zero_byte_dat_is_unverifiable_and_does_not_abort_others(self):
+        bad = self.root / "SH" / "60" / "600000.DAT"
+        bad.write_bytes(b"")
+        queried = []
+        def fetch(**kw):
+            queried.append(kw["stock_list"][0])
+            return self.reader(**kw)
+        report = self.execute(reader=fetch)
+        self.assertEqual(report["stocks_by_read_status"][
+            "NATIVE_DAT_INITIAL_SHA_UNVERIFIABLE"], 1)
+        self.assertEqual(report["stocks_by_read_status"][
+            "LOCAL_CLOCK_CENSUS_FINISHED_NOT_ADMITTED"], 2)
+        self.assertNotIn("600000.SH", queried)
+        self.assertEqual(report["per_date_clock_status"]["2026-11-13"][
+            "NATIVE_DAT_INITIAL_SHA_UNVERIFIABLE"], 1)
+        self.assertFalse(report["all_existing_legacy_240_stock_days_covered"])
+
+
 if __name__=="__main__":
     unittest.main()

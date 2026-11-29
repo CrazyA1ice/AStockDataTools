@@ -106,6 +106,12 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 
 新 `test_reconcile_paid241_native_dat_legacy_stockdays_readonly.py` 包含 **24 个合成测试**，覆盖历史 SHA、真实临时 Arrow 日文件、240 根唯一键、不可混入缺失日或无效证券、对源/回执篡改硬阻断、原 241 与旧 240 股票集合逐股日对齐、原生 169 不伪装 241、SDK 失败单独分类、日期汇总和只读结果。原多股票普查新增 **2 个回调测试及 1 个空 DAT 安全分类测试**，总测试从 19 增至 **22 个**。空字节/无法首次 SHA 认证的单只 DAT 只记录为未核验来源，不误当作无行情，仍允许其他已 SHA 核验 DAT 的只读普查；若在读取期间已通过初始 SHA 的 DAT 发生变化，照旧硬性阻断。这些新增代码及 27 项测试**尚未在 Windows 实机验收**，而原 19 项专项确已在 Windows PASS。首选先跑新的 24 与更新的 22 项，之后可运行一次完整的只读九天股票集合对齐；**不启动 241 生产 Apply，不重跑已通过的 823 市场回归**。
 
+## 2026-11-29：首次 46 项 Windows 回归与测试夹具修复
+
+用户在固定提交 `da2bd9fba9a66dccb48193cadbeb4811ce28029d` 运行：`test_census_paid241_nov_native_dat_readonly.py` **22/22 PASS**；`test_reconcile_paid241_native_dat_legacy_stockdays_readonly.py` 运行 **24 项，其中 5 项 ERROR**（第 09–13 项），错误完全一致：测试 fixture `LegacyStockDayTests.fake_state(self, **kwargs)` 被 `unittest.mock` 作为 `S.state_for(root, workspace=workspace)` 的 side effect 调用时，接收到一项位置参数，抛出 `TypeError: ... takes 1 positional argument but 2 were given`。其余 19 个账本专项测试未报错。因 Windows 一行命令已在测试不通过时立即中止，**没有执行任何全量 5,221 DAT 扫描，也没有进行任何数据迁移**。
+
+根因仅为新测试夹具与生产 `market_month_storage.state_for(root, *, workspace)` 函数签名不一致，与旧真实 QMT 账本或 SHA 校验结果无关，不能据此认定用户原旧月数据损坏。最小修复：将模拟函数改为 `fake_state(self, root, *, workspace)`，并断言真实根路径及正式旧账本 workspace 传参正确；保留所有原有 SHA/回执/分钟键校验和生产只读逻辑，不放宽数据门槛。**修正后的 24 项尚待 Windows 实跑**；应先只运行账本专项 24 项，再执行一次真正全量只读核对。已 PASS 的 22 项普查测试和更早 823 项市场回归不必重复。
+
 ## 验收顺序
 
 - 新增 `test_market_paid_241_contract_v2.py` 的合成检验（零量额与真实 09:30、异量额、241 格点、240 拒绝、**241 直接重构 48/16/8/4 严格量额守恒和零成交开盘价格保留**、旧 240 同月阻断、241 新月提交与追加、临时日 241 SHA 回执、购买旧文件不变）。

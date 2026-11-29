@@ -198,5 +198,149 @@ class CatchupTests(unittest.TestCase):
         self.assertFalse(self.work.exists())
 
 
+    def test_15_pinned_plan_roundtrip_reads_disk_not_live_qmt(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        C._save_plan(self.work, plan, sha)
+        loaded, source_sha = C.load_pinned_plan(
+            self.work, self.start, self.end, sha, minimum=1)
+        self.assertEqual(source_sha, sha)
+        self.assertEqual(loaded, plan)
+        result = C.run(self.root, self.work, self.start, self.end,
+                       action="plan", use_pinned_plan=True,
+                       expected_plan_sha=sha, minimum=1, emit=lambda _: None)
+        self.assertEqual(result["plan_sha256"], sha)
+        self.assertFalse(result["qmt_history_download_called"])
+
+    def test_16_pinned_plan_rejects_wrong_sha(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        C._save_plan(self.work, plan, sha)
+        with self.assertRaisesRegex(ValueError, "CATCHUP_PINNED_PLAN_FILE_SHA_CHANGED"):
+            C.load_pinned_plan(self.work, self.start, self.end, "f" * 64,
+                               minimum=1)
+
+    def test_17_pinned_plan_detects_changed_bytes_even_valid_json(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        file = C._save_plan(self.work, plan, sha)
+        file.write_bytes(file.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "CATCHUP_PINNED_PLAN_FILE_SHA_CHANGED"):
+            C.load_pinned_plan(self.work, self.start, self.end, sha,
+                               minimum=1)
+
+    def test_18_pinned_plan_rejects_altered_stock_batch_mapping(self):
+        plan, _ = C.make_plan(self.start, self.end,
+                              SDK(["600000.SH", "000001.SZ"]),
+                              minimum=1)
+        import hashlib
+        plan["batches"] = [["600000.SH", "000001.SZ"]]
+        data = C.B.canonical(plan)
+        sha = hashlib.sha256(data).hexdigest()
+        folder = C._folder(self.work)
+        file = folder / "catchup-20261014-20261127.json"
+        C.B._write_once(file, data)
+        with self.assertRaisesRegex(ValueError, "CATCHUP_PINNED_BATCH_SPLIT_CHANGED"):
+            C.load_pinned_plan(self.work, self.start, self.end, sha,
+                               minimum=1)
+
+    def test_19_pinned_run_uses_fixed_plan_even_if_sector_changes(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        C._save_plan(self.work, plan, sha)
+        class ChangedSDK(SDK):
+            def get_stock_list_in_sector(self, name):
+                raise AssertionError("DO_NOT_REQUERY_CURRENT_QMT_SECTOR")
+        seen = []
+        def stage(root, work, start, end, codes, **kwargs):
+            seen.append((codes, kwargs))
+            return {"accepted_shards": 1, "empty_shards": 0,
+                    "review_shards": 0}
+        overlay = {"results": [{"stock": "600000.SH",
+                                "status": "CALIBRATED_PRIVATE_SHARD"}]}
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", side_effect=stage), \
+             patch.object(C.O, "build", return_value=overlay), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            result = C.run(self.root, self.work, self.start, self.end,
+                           action="run", download=True,
+                           allow_cache_mutation=True, reader=ChangedSDK([]),
+                           use_pinned_plan=True, expected_plan_sha=sha,
+                           minimum=1, emit=lambda _: None)
+        self.assertEqual(result["completed_batch_indices"], [0])
+        self.assertEqual(seen[0][0], ["600000.SH"])
+        self.assertTrue(seen[0][1]["download"])
+
+    def test_20_existing_batch_tampered_coverage_never_skipped(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", return_value={
+                 "accepted_shards": 1, "empty_shards": 0,
+                 "review_shards": 0}), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH",
+                              "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            C.run(self.root, self.work, self.start, self.end,
+                  action="recover", reader=SDK(["600000.SH"]), minimum=1,
+                  emit=lambda _: None)
+        path = self.work / "coverage" / ("batch-" + sha[:16] + "-0000.json")
+        doc = C.O._load(path)
+        doc["stockday_coverage"]["qmt_1d_gap_stockdays"] = 0
+        path.write_bytes(C.B.canonical(doc))
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB), \
+             patch.object(C.B, "run", side_effect=AssertionError("NO_DOWNLOAD")):
+            with self.assertRaisesRegex(ValueError, "CATCHUP_REUSED_BATCH_COVERAGE_CHANGED"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="run", download=True, allow_cache_mutation=True,
+                      use_pinned_plan=True, expected_plan_sha=sha,
+                      reader=SDK(["600000.SH"]), minimum=1,
+                      emit=lambda _: None)
+
+    def test_21_existing_batch_modified_shard_aborts_before_download(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", return_value={
+                 "accepted_shards": 1, "empty_shards": 0,
+                 "review_shards": 0}), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH",
+                              "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            C.run(self.root, self.work, self.start, self.end,
+                  action="recover", reader=SDK(["600000.SH"]), minimum=1,
+                  emit=lambda _: None)
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.V, "audit",
+                          side_effect=ValueError("COVERAGE_PARQUET_SHA_CHANGED")), \
+             patch.object(C.B, "run", side_effect=AssertionError("NO_DOWNLOAD")):
+            with self.assertRaisesRegex(ValueError, "COVERAGE_PARQUET_SHA_CHANGED"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="run", download=True, allow_cache_mutation=True,
+                      use_pinned_plan=True, expected_plan_sha=sha,
+                      reader=SDK(["600000.SH"]), minimum=1,
+                      emit=lambda _: None)
+
+    def test_22_batch_download_failure_never_executes_next_batch(self):
+        stocks = ["000001.SZ", "600000.SH"]
+        plans, sha = C.make_plan(self.start, self.end, SDK(stocks),
+                                 minimum=1)
+        count = []
+        def interrupt(*args, **kwargs):
+            count.append(1)
+            raise RuntimeError("QMT_CACHE_WRITE_INTERRUPTED")
+        with patch.object(C.O, "load_cal", return_value=({}, "test")), \
+             patch.object(C.B, "run", side_effect=interrupt):
+            with self.assertRaisesRegex(RuntimeError, "QMT_CACHE_WRITE_INTERRUPTED"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="run", download=True, allow_cache_mutation=True,
+                      reader=SDK(stocks), minimum=1, emit=lambda _: None)
+        self.assertEqual(len(count), 1)
+        self.assertEqual(len(list((self.work / "coverage").glob("batch-*.json"))), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

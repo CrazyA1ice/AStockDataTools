@@ -76,6 +76,13 @@ def check_work(work):
     return root
 
 
+def BATCH_ATTEMPTS_ROOT(work):
+    root = check_work(work)
+    folder = root / "attempts"
+    require(not folder.is_symlink(), "BULK_ATTEMPTS_FOLDER_LINKED")
+    return folder
+
+
 def last_closed_day(now=None):
     stamp = now or datetime.now(CN)
     require(stamp.tzinfo is not None and stamp.utcoffset() is not None,
@@ -370,7 +377,7 @@ def run(root, work, start, end, codes, *, action="plan",
     requested_window(start, end)
     codes = stock_list(codes)
     check_work(work)
-    require(action in ("plan", "overlap", "stage"), "BULK_ACTION_INVALID")
+    require(action in ("plan", "overlap", "stage", "stage-cache"), "BULK_ACTION_INVALID")
     require(not download or (action in ("stage", "overlap")
                              and allow_cache_mutation),
             "BULK_DOWNLOAD_TWO_FLAGS_REQUIRED")
@@ -479,19 +486,40 @@ def run(root, work, start, end, codes, *, action="plan",
                                        for v in proof.values())}
         emit("QMT_BACKTEST_OVERLAP=" + json.dumps(result, sort_keys=True))
         return result
-    # Stage is an explicit QMT-cache-mutating operation, never a paid merge.
-    require(download and allow_cache_mutation, "BULK_STAGE_REQUIRES_DOWNLOAD_AUTH")
+    # Stage download is separately authorized, guarded with a one-time
+    # intention receipt. stage-cache rechecks local QMT cache WITHOUT any
+    # download; use it after interruption, never blindly retry stage.
+    require(action != "stage" or (download and allow_cache_mutation),
+            "BULK_STAGE_REQUIRES_DOWNLOAD_AUTH")
+    require(action != "stage-cache" or not download,
+            "BULK_STAGE_CACHE_MUST_BE_READONLY")
     calendar = parse_calendar(xtdata.get_trading_dates(
         "SH", start_time=start.strftime("%Y%m%d"),
         end_time=end.strftime("%Y%m%d"), count=-1), start, end)
-    for period in ("1m", "1d"):
+    if action == "stage":
         require(hasattr(xtdata, "download_history_data2"),
                 "BULK_QMT_BATCH_DOWNLOAD_API_MISSING")
+        folder = BATCH_ATTEMPTS_ROOT(work)
+        folder.mkdir(parents=True, exist_ok=True)
+        identity = hashlib.sha256(canonical({
+            "window": [str(start), str(end)], "stocks": codes,
+            "periods": ["1m", "1d"]})).hexdigest()[:20]
+        attempt = folder / ("download-" + identity + ".json")
+        _write_once(attempt, canonical({
+            "format": FORMAT, "status": "QMT_DOWNLOAD_ATTEMPT_NOT_SUCCESS_RECEIPT",
+            "window": [str(start), str(end)], "stocks": codes,
+            "periods": ["1m", "1d"], "cache_mutation_authorized": True,
+            "no_automatic_retry": True, "market_files_written": False}))
+        emit("QMT_BACKTEST_BULK_DOWNLOAD_ATTEMPT=" + json.dumps({
+            "attempt_file": str(attempt), "stocks": codes,
+            "window": [str(start), str(end)], "market_files_written": False,
+        }, sort_keys=True))
     outcomes = []
     for period in ("1m", "1d"):
-        xtdata.download_history_data2(
-            codes, period=period, start_time=start.strftime("%Y%m%d"),
-            end_time=end.strftime("%Y%m%d"), callback=None, incrementally=False)
+        if action == "stage":
+            xtdata.download_history_data2(
+                codes, period=period, start_time=start.strftime("%Y%m%d"),
+                end_time=end.strftime("%Y%m%d"), callback=None, incrementally=False)
         sources = read_qmt(xtdata, codes, period, start, end)
         for code in codes:
             try:
@@ -522,8 +550,11 @@ def run(root, work, start, end, codes, *, action="plan",
                                                      "REUSED_SHA_VERIFIED")
                                      for x in outcomes),
               "review_shards": sum(x["status"] == "REVIEW_REQUIRED" for x in outcomes),
-              "QMT_history_download_called": True,
-              "QMT_cache_may_have_been_modified": True,
+              "empty_shards": sum(x["status"] in
+                    ("NO_QUALIFIED_ROWS", "REUSED_NO_QUALIFIED_ROWS")
+                    for x in outcomes),
+              "QMT_history_download_called": bool(download),
+              "QMT_cache_may_have_been_modified": bool(download),
               "market_files_written": False,
               "purchased_units_certified": False,
               "backtest_canonical_promotion_authorized": False}
@@ -535,7 +566,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=Path("D:/stock"))
     ap.add_argument("--work", type=Path, required=True)
-    ap.add_argument("--action", choices=("plan", "overlap", "stage"), default="plan")
+    ap.add_argument("--action", choices=("plan", "overlap", "stage", "stage-cache"), default="plan")
     ap.add_argument("--start", type=date.fromisoformat, default=DEFAULT_START)
     ap.add_argument("--end", type=date.fromisoformat, default=date(2026, 11, 27))
     ap.add_argument("--stocks", default=",".join(ANCHORS))

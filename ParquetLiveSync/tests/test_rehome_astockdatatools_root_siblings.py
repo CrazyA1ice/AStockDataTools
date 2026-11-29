@@ -71,6 +71,8 @@ class ProjectScopedRootRehomeTests(unittest.TestCase):
         self.assertEqual(report["deleted_files"],0)
         self.assertFalse(report["unrelated_projects_touched"])
         self.assertEqual(git(self.project,"rev-parse","HEAD"),self.before)
+        self.assertIn(b"/.local/", (self.project/".git"/"info"/"exclude").read_bytes())
+        self.assertIn(b"/worktrees/", (self.project/".git"/"info"/"exclude").read_bytes())
 
     def test_03_multiple_known_backup_folders_migrate_into_same_owner(self):
         names=(M.KNOWN[0],M.KNOWN[2],M.KNOWN[3])

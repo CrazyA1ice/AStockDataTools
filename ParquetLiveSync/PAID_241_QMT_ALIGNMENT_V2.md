@@ -275,3 +275,12 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 4. **新的项目内代码新增合成测试 11+18=29 项**，旧专项 13+20+22 项加新增 29 共计 **84 项**，截至提交时只知道上一轮 owner Windows **55/55 通过**，本次新增 29 项**尚未实机运行**；不能声称已补源到 15 只。保存的旧检查点在任何成功重取后必然过期，要重新只读审计并单独独占生成新检查点。用户可先只跑这 84 项测试以及两个入口默认只读的检查，之后再执行独立的双重授权最多三只试点。
 
 只在 \`CrazyA1ice/AStockDataTools\`、\`D:\ChatGPT\AStockDataTools\` 原项目内操作；不创建根目录辅助工作树，不碰其他 Git 仓库，不触发 Actions、不自动合并 PR #297，未达到独立官方 DAY/购买版 241 认证前不允许生产 240→241 月库切换。
+
+
+## 2026-11-29：用户 84 项实机回归中暴露 1 项真实 post-QMT 验收漏洞，已修复
+
+用户本机在 \`26e42ba7402db9aefbb4c6b9dce0b2672efbee5d\` 的测试依次得到 \`13/13\`、\`20/20\`、\`33/33\` PASS，最后 18 项 \`qmt_paid241_nov13_checkpoint_batch_guarded\` 中的 \`test_13_post_cache_audit_fails_when_original_241_not_verifiable\` FAILED（共 17/18 PASS）。**测试阶段中止，未进入原预定 --download 命令**，本次实际新的 QMT 缓存下载 0、正式 Parquet/H5 写入 0。原私有恢复 12 / 5,215，剩 5,203；上轮已保存的原检查点依然可用但需重新现场核验 SHA 和所有候选。
+
+根因：原下载后检查 \`len(set(post["verified_recovered"][].stock)) == pre_count+3\`，却没有同时核对 \`post["verified_recovered_count"]\` 是否等于真实详情行数和唯一股票数；模拟的“报告声明 14，详情中仍有 15 个唯一股票”竟会错误认定补源成功。**这是生产验收漏洞，不能删测试绕过。**
+
+修复 \`qmt_paid241_nov13_checkpoint_batch_guarded.py\`：恢复后必须同时满足 \`type(post_count) is int\`、\`post_count == len(details)\`、\`len(set(stock_ids)) == len(details)\`、\`len(set(stock_ids)) == verified_before+3\`、无待审核异常、三只原计划股票各自出现。不一致立即 \`BOUND_BATCH_POST_RECOVERY_EVIDENCE_REVIEW_REQUIRED\`，不打印成功，不自动重试原 QMT DAT、原备份或任何来源。旧 \`test_13\` 保留，新增 **3 项**（报告高报总数、详情重复但唯一数正确、bool 伪整数报告），使整个专项从原 18 升至 **21**，总分组 **13+20+33+21=87** 项需重新在用户 Windows 实测。修改仅在 \`CrazyA1ice/AStockDataTools\` 现有 Draft PR #297 分支，**新的修复及新增测试尚未在用户机器验收**，不能声称恢复已达到 15 只。下一步先全部 87 项 PASS，重做原检查点 + 当前三只 DAT SHA 双重只读预检，再由用户执行原双重开关的一次三只补源，成功后生成新私有检查点。

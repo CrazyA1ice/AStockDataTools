@@ -56,9 +56,17 @@ Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_lega
 
 新增独立 `probe_paid241_nov_missing_native_cache_readonly.py`，以固定上述九个日期为目标，只试探原有 QMT 的 **三只历史校准锚点** `600000.SH/000001.SZ/688001.SH`，并复用此前已存在的 `qmt_local_dat_241_native_readonly` 解析与文件 SHA 验证。用户必须显式传入 QMT 本地主终端 `--data-dir`。每个证券仅在 `SH/SZ/60` 下查询允许的 `<代码>.DAT` 或 `<代码>.<市场>.DAT` 两种名称，**出现双份歧义直接拒绝**；文件读取前后各算 SHA、大小和 mtime，变动即拒绝。SDK 仅调用 `xtdata.get_local_data`，`period=1m`、`fill_data=False`，不调用下载、网络历史查询或修改行情库。但第三方 xtquant 自身可能维护诊断日志/状态，所以不能对 SDK 内部绝对零副作用做承诺。
 
-对九天逐股票严格区分 `NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED`、`NATIVE_LOCAL_240_NO_SEPARATE_0930`、`NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED`、`NATIVE_LOCAL_NO_ROWS_FOR_DATE` 以及 SDK/schema 无法核验；检查 241 网格独立 09:30、分钟精度、六字段数值/时间唯一性、成交量与成交额同正同零。不输出行情价格，不修改 QMT DAT、原购买 Parquet、旧 240 月、任何日回执或任务计划。不读取逐笔 tick 目录。新增 **17 个合成测试**，必须先在 Windows Python+Arrow 环境运行，再触及实际 QMT DAT。
+对九天逐股票严格区分 `NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED`、`NATIVE_LOCAL_240_NO_SEPARATE_0930`、`NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED`、`NATIVE_LOCAL_NO_ROWS_FOR_DATE` 以及 SDK/schema 无法核验；检查 241 网格独立 09:30、分钟精度、六字段数值/时间唯一性、成交量与成交额同正同零。不输出行情价格，不修改 QMT DAT、原购买 Parquet、旧 240 月、任何日回执或任务计划。不读取逐笔 tick 目录。新增 **23 个合成测试**，必须先在 Windows Python+Arrow 环境运行，再触及实际 QMT DAT。
 
 **阶段边界：探针最多返回三只锚点各九个日期（27 股票日）的格点可用性；即使 27/27 满足 241，它仍不证明其余 46,929 个股票日具备 QMT 原生源，更不代表购买版逐分钟 OHLCVA 已独立校准。** 仅对工具真实性与本地来源可用性作第一层判断。不得使用无 09:30 的 240 根物理文件补造 241。继续保持 `full_241_migration_authorized=false`。
+
+## 2026-11-29：QMT 原生 DAT 试探的首次真实 Windows 反馈与安全诊断改进
+
+在固定 SHA `b1f78e7b8a24acdca3a0289754cba5e8173d115d`，用户 Windows 已实跑 **17/17 本地探针测试通过**，旧 QMT native 适配器 **8/8 通过**。真实 `--data-dir D:\\software\\JHQMT\\datadir` 试探在输出任何逐股记录前，以 `exception_type=Exception` 与 `QMT_NATIVE_READONLY_UNKNOWN_ERROR_REVIEW_REQUIRED` 退出。**因此当时没有证据认定三只校准股票在九天中有或没有原生 241 根；不能把失败视为缓存缺失。**
+
+源码核对发现，初始 `run` 把部分 vendor SDK 的宽泛 `Exception` 从 `xtquant` 导入或 `get_local_data` 原封不动逃到泛化 CLI 错误中，同时早期 CLI 未打印失败阶段。现仅增强只读探针：固定枚举 `INPUT/XTQUANT_IMPORT/SOURCE_SELECTION/SOURCE_SHA_BEFORE/SDK_LOCAL_READ/SDK_RETURN_NORMALIZATION/SOURCE_SHA_AFTER/REPORT_OUTPUT` 等非敏感检查点及第几个已知样本；SDK 导入的普通 `Exception` 变成 `QMT_NATIVE_READONLY_XTQUANT_IMPORT_FAILED`，SDK 调用的普通 `Exception` 则报告逐股 `NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED`（绝不算作无行情）。失败仍需经前后 DAT SHA 校验；源文件 SHA 不符、来源不允许、日期格点错误仍阻断。原始私有异常文本、股价、本地私有路径不打印；异常阶段是定位线索，不是行情来源认证。
+
+新增 6 项合成测试（本工具现在 **23 项**）涉及 vendor 通用 `Exception`、SDK 导入错误、DAT 哈希前后异常、失败阶段精确归因及私有路径不泄漏。此前 **17 项已经在 Windows 实跑通过，新增 6 项尚待 Windows 实跑**。迁移仍未授权，不下载、不修复、不替换任何 240 根市场数据。
 
 ## 验收顺序
 

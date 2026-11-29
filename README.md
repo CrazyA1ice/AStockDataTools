@@ -1,4 +1,4 @@
-# AStockDataTools
+> **2026-11-29 当前回测优先路线（新独立 Draft 分支，尚未 Windows 实机验收）：** 停止将 11/13 每次三只 QMT 原生分钟线恢复作为回测入库前置条件。先保留原始购买 Parquet，批量用 QMT 补齐 2026-10-14 至最近有效交易日的 1m/1d，独立私有分区保存并列出缺口；经过购买版 241 颗粒度/量额校准后提供回测只读联合视图，再补八周期与日更。详见 [QMT 批量补缺与回测优先设计](docs/QMT_BULK_BACKTEST_PARQUET_DELIVERY_20261129.md)。当前新入口 `ParquetLiveSync/qmt_backtest_bulk_private.py` 只负责首轮只读预检/重叠对照、双开关受控小批缓存下载与**未获购买语义认证**的原生私有 Parquet 暂存；不得视为已交付回测联合库或生产迁移。\n\n# AStockDataTools
 
 > **2026-11-01 最高优先级主线：** 保留原购买Parquet不动，以H5补缺生成新统一Parquet，再从新Parquet生成原生Hikyuu H5镜像并核对day/1min/5min一致，最后以TDX增量更新两者。日线私有版本14,137,981条已验，镜像和分钟仍待交付。详见[主线唯一执行计划](H5ParquetReconciler/docs/MAINLINE_PARQUET_H5_TDX_20261101.md)。
 

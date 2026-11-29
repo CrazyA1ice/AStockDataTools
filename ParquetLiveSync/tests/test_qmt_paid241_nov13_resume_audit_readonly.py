@@ -238,5 +238,24 @@ class ResumeAuditTests(unittest.TestCase):
         self.assertFalse(json.loads(stream.getvalue())["market_files_written"])
 
 
+    def test_21_checkpoint_rejects_root_level_or_cross_project_private_path(self):
+        result=self.audit()
+        with tempfile.TemporaryDirectory() as folder:
+            different=Path(folder)/"qmt_paid241_nov13_api_refetch"
+            different.mkdir()
+            with self.assertRaisesRegex(ValueError,
+                    "RESUME_CHECKPOINT_NOT_PROJECT_LOCAL"):
+                M.save_checkpoint(different,result)
+            self.assertFalse((different/"batch-plans").exists())
+
+    def test_22_checkpoint_cannot_claim_qmt_download_or_market_replacement(self):
+        record=self.audit()
+        record["QMT_history_download_called"]=True
+        with self.assertRaisesRegex(ValueError,
+                                     "RESUME_CHECKPOINT_REPORT_INVALID"):
+            M.save_checkpoint(self.work,record)
+        self.assertFalse((self.work/"batch-plans").exists())
+
+
 if __name__=="__main__":
     unittest.main()

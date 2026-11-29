@@ -188,5 +188,15 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(reports, [])
 
 
+    def test_14_mutating_run_rejects_mismatched_readonly_plan_sha(self):
+        with self.assertRaisesRegex(ValueError, "CATCHUP_PINNED_SECTOR_PLAN_SHA_CHANGED"):
+            C.run(self.root, self.work, self.start, self.end,
+                  action="run", download=True, allow_cache_mutation=True,
+                  expected_plan_sha="wrong",
+                  reader=SDK(["600000.SH"]), minimum=1,
+                  emit=lambda _: None)
+        self.assertFalse(self.work.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,16 @@ Windows 固定 SHA `7a26d05d` 已实跑 **5/5 零成交边界测试和 823/823 �
 
 Windows 推荐先只跑修改的迁移模块单元测试 `test_plan_paid241_legacy_month_readonly.py`，再在显式旧源路径下只读运行 `--audit-legacy-daily-stages`。不必无理由重跑先前已经实测 **823/823 PASS** 的生产市场回归。
 
+## 2026-11-29：11 月 13–25 日旧 240 股日缺口与 QMT DAT 原生可用性试探
+
+用户 Windows 真实跑完 `--audit-legacy-daily-stages`，迁移专项 **20/20 PASS**；固定 SHA 的旧 11 月账本下，11/13、11/16、11/17、11/18、11/19、11/20、11/23、11/24、11/25 共 **9 个交易日**，各自已经留下真实日候选文件及可对上的账本 SHA 与 Parquet Footer。接收股日数依次为 **5215、5216、5216、5215、5216、5215、5212、5218、5206**，合计 **46,929 个旧 240 根股票日 / 11,262,960 行**。这些日源都被分类为 `LEGACY_240_DAILY_STAGE_SHA_VERIFIED_NO_0930_PROOF`，绝不把 SHA 匹配误认作 241 根来源证明。先前固定的 QMT 私有月源经审计只到 11/12（已证实 46,950 个原生 241 股票日）；来源缺口只出现在 11/13～11/25，现有账本本身没有这些日子的原生 09:30。
+
+新增独立 `probe_paid241_nov_missing_native_cache_readonly.py`，以固定上述九个日期为目标，只试探原有 QMT 的 **三只历史校准锚点** `600000.SH/000001.SZ/688001.SH`，并复用此前已存在的 `qmt_local_dat_241_native_readonly` 解析与文件 SHA 验证。用户必须显式传入 QMT 本地主终端 `--data-dir`。每个证券仅在 `SH/SZ/60` 下查询允许的 `<代码>.DAT` 或 `<代码>.<市场>.DAT` 两种名称，**出现双份歧义直接拒绝**；文件读取前后各算 SHA、大小和 mtime，变动即拒绝。SDK 仅调用 `xtdata.get_local_data`，`period=1m`、`fill_data=False`，不调用下载、网络历史查询或修改行情库。但第三方 xtquant 自身可能维护诊断日志/状态，所以不能对 SDK 内部绝对零副作用做承诺。
+
+对九天逐股票严格区分 `NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED`、`NATIVE_LOCAL_240_NO_SEPARATE_0930`、`NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED`、`NATIVE_LOCAL_NO_ROWS_FOR_DATE` 以及 SDK/schema 无法核验；检查 241 网格独立 09:30、分钟精度、六字段数值/时间唯一性、成交量与成交额同正同零。不输出行情价格，不修改 QMT DAT、原购买 Parquet、旧 240 月、任何日回执或任务计划。不读取逐笔 tick 目录。新增 **15 个合成测试**，必须先在 Windows Python+Arrow 环境运行，再触及实际 QMT DAT。
+
+**阶段边界：探针最多返回三只锚点各九个日期（27 股票日）的格点可用性；即使 27/27 满足 241，它仍不证明其余 46,929 个股票日具备 QMT 原生源，更不代表购买版逐分钟 OHLCVA 已独立校准。** 仅对工具真实性与本地来源可用性作第一层判断。不得使用无 09:30 的 240 根物理文件补造 241。继续保持 `full_241_migration_authorized=false`。
+
 ## 验收顺序
 
 - 新增 `test_market_paid_241_contract_v2.py` 的合成检验（零量额与真实 09:30、异量额、241 格点、240 拒绝、**241 直接重构 48/16/8/4 严格量额守恒和零成交开盘价格保留**、旧 240 同月阻断、241 新月提交与追加、临时日 241 SHA 回执、购买旧文件不变）。

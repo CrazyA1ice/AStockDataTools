@@ -39,12 +39,13 @@ class Frame:
 
 class FakeSDK:
     def __init__(self, test, *, after_local=241, api_after=241,
-                 change_source=True, before_local=169):
+                 change_source=True, before_local=169, api_price_shift=0.):
         self.test = test
         self.after_local = after_local
         self.api_after = api_after
         self.change_source = change_source
         self.before_local = before_local
+        self.api_price_shift = api_price_shift
         self.current_local_by_code = {}
         self.download_calls = []
         self.local_calls = []
@@ -74,7 +75,14 @@ class FakeSDK:
         self.test.assertEqual(kwargs["period"],"1m")
         self.test.assertFalse(kwargs["fill_data"])
         code = kwargs["stock_list"][0]
-        return {code:Frame(bars(count=self.api_after))}
+        frame_rows=bars(count=self.api_after)
+        if self.api_price_shift:
+            for row in frame_rows:
+                row["open"] += self.api_price_shift
+                row["high"] += self.api_price_shift
+                row["low"] += self.api_price_shift
+                row["close"] += self.api_price_shift
+        return {code:Frame(frame_rows)}
 
 
 class QMTNov13RefetchTests(unittest.TestCase):
@@ -136,6 +144,7 @@ class QMTNov13RefetchTests(unittest.TestCase):
         self.assertEqual(item["post_download_explicit_dat_bars"],241)
         self.assertEqual(item["api_bars"],241)
         self.assertIsNotNone(item["candidate_private_sha256"])
+        self.assertTrue(item["two_qmt_api_paths_all_241_values_consistent"])
         self.assertTrue(item["qmt_dat_changed_by_api"])
         self.assertNotEqual(item["before_dat_sha256"],item["after_dat_sha256"])
         candidate=list((self.work/"candidates").glob("*.jsonl"))
@@ -239,6 +248,18 @@ class QMTNov13RefetchTests(unittest.TestCase):
         self.assertNotIn("C:/secrets/qmt",out.getvalue())
         self.assertTrue(payload["QMT_cache_may_have_been_modified"])
         self.assertFalse(payload["legacy_month_replacement_authorized"])
+
+
+    def test_16_api_and_explicit_dat_both_241_but_values_disagree_quarantined(self):
+        sdk=FakeSDK(self,api_price_shift=1.)
+        report=self.tested(download=True,allow_cache_mutation=True,sdk=sdk)
+        self.assertEqual(report["results"][0]["api_bars"],241)
+        self.assertEqual(report["results"][0]["post_download_explicit_dat_bars"],241)
+        self.assertFalse(report["results"][0][
+            "two_qmt_api_paths_all_241_values_consistent"])
+        self.assertIsNone(report["results"][0]["candidate_private_sha256"])
+        self.assertEqual(report["codes_with_exact_241_post_refetch"],0)
+        self.assertFalse((self.work/"candidates").exists())
 
 
 if __name__=="__main__":

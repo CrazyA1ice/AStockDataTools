@@ -157,6 +157,9 @@ def run(root, workspace, datadir, work, *, max_codes=3, download=False,
     completed = F.run(datadir, work, codes,
                       download=True, allow_cache_mutation=True,
                       allowlist=selected_allowlist,
+                      expected_source_shas={
+                          item["stock"]: item["source_sha256"]
+                          for item in details["selected"]},
                       xtdata=details["sdk"], emit=emit)
     # Even a permitted QMT cache refresh must not affect any old month
     # ledger or original daily Parquet SHA.

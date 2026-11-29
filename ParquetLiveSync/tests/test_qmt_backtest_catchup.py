@@ -153,5 +153,21 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(a["batches"], b["batches"])
 
 
+    def test_13_stop_if_no_calibrated_1m_in_first_batch(self):
+        with patch.object(C.O, "load_cal", return_value=({}, "fake-cal")), \
+             patch.object(C.B, "run", return_value={
+                 "accepted_shards": 1, "empty_shards": 1, "review_shards": 0}), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH", "status": "ISOLATED",
+                              "reason": "INCOMPLETE_241"}]}):
+            with self.assertRaisesRegex(ValueError, "CATCHUP_ZERO_CALIBRATED_1MIN_STOP"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="run", download=True,
+                      allow_cache_mutation=True,
+                      reader=SDK(["600000.SH"]), minimum=1, emit=lambda _: None)
+        reports = list((self.work / "coverage").glob("batch-*.json"))
+        self.assertEqual(reports, [])
+
+
 if __name__ == "__main__":
     unittest.main()

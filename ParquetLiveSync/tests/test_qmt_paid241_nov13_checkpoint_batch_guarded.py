@@ -179,6 +179,24 @@ class BoundBatchTests(unittest.TestCase):
                "BOUND_BATCH_POST_RECOVERY_EVIDENCE_REVIEW_REQUIRED"):
             self.go(download=True,allow_cache_mutation=True)
 
+    def test_19_post_count_overstates_evidence_rows_rejected(self):
+        self.after["verified_recovered_count"]=16
+        with self.assertRaisesRegex(ValueError,
+               "BOUND_BATCH_POST_RECOVERY_EVIDENCE_REVIEW_REQUIRED"):
+            self.go(download=True,allow_cache_mutation=True)
+
+    def test_20_extra_duplicate_evidence_row_rejected_even_with_15_unique(self):
+        self.after["verified_recovered"].append({"stock":"000008.SZ"})
+        with self.assertRaisesRegex(ValueError,
+               "BOUND_BATCH_POST_RECOVERY_EVIDENCE_REVIEW_REQUIRED"):
+            self.go(download=True,allow_cache_mutation=True)
+
+    def test_21_post_count_boolean_not_an_accepted_integer(self):
+        self.after["verified_recovered_count"]=True
+        with self.assertRaisesRegex(ValueError,
+               "BOUND_BATCH_POST_RECOVERY_EVIDENCE_REVIEW_REQUIRED"):
+            self.go(download=True,allow_cache_mutation=True)
+
     def test_16_api_exception_is_not_swallowed_by_checkpoint_gate(self):
         self.spies[2].side_effect=ValueError("REFETCH_API_PARTIAL_REVIEW")
         with self.assertRaisesRegex(ValueError,"REFETCH_API_PARTIAL_REVIEW"):

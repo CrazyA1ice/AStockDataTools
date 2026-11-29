@@ -14,6 +14,19 @@ import qmt_backtest_catchup as C
 import qmt_backtest_bulk_private as B
 
 
+COVERAGE_STUB = {
+    "calendar_proven": True,
+    "expected_stockdays_if_continuously_listed": 2,
+    "native_1m_complete_stockdays": 2,
+    "qmt_1d_observed_stockdays": 1,
+    "calibrated_overlay_1min_stockdays": 2,
+    "qmt_1d_gap_stockdays": 1,
+    "native_1m_gap_stockdays": 0,
+    "gap_examples": [{"stock": "600000.SH", "period": "qmt_1d",
+                      "dates": ["2026-11-13"]}],
+}
+
+
 class SDK:
     def __init__(self, stocks):
         self.stocks = stocks
@@ -103,7 +116,8 @@ class CatchupTests(unittest.TestCase):
         sdk = SDK(["600000.SH"])
         with patch.object(C.O, "load_cal", return_value=({}, "fake-cal")), \
              patch.object(C.B, "run", side_effect=stage), \
-             patch.object(C.O, "build", side_effect=overlay):
+             patch.object(C.O, "build", side_effect=overlay), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
             first = C.run(self.root, self.work, self.start, self.end,
                           action="recover", reader=sdk, minimum=1,
                           emit=lambda _: None)
@@ -126,7 +140,8 @@ class CatchupTests(unittest.TestCase):
              patch.object(C.B, "run", side_effect=stage), \
              patch.object(C.O, "build",
                           return_value={"results": [{"stock": "600000.SH",
-                                                    "status": "CALIBRATED_PRIVATE_SHARD"}]}):
+                                                    "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
             result = C.run(self.root, self.work, self.start, self.end,
                            action="run", download=True,
                            allow_cache_mutation=True,
@@ -136,6 +151,10 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(seen[0]["action"], "stage")
         self.assertTrue(seen[0]["download"])
         self.assertTrue(seen[0]["allow_cache_mutation"])
+        file = next((self.work / "coverage").glob("batch-*.json"))
+        receipt = C.O._load(file)
+        self.assertEqual(receipt["stockday_coverage"]["qmt_1d_gap_stockdays"], 1)
+        self.assertEqual(receipt["stockday_coverage"]["native_1m_complete"], 2)
 
     def test_11_out_of_range_batch_fails_before_qmt_download(self):
         with patch.object(C.O, "load_cal", return_value=({}, "fake-cal")):

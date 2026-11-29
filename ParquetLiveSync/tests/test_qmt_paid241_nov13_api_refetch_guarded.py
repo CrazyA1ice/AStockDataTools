@@ -102,7 +102,7 @@ class QMTNov13RefetchTests(unittest.TestCase):
         number, market = code.split(".")
         return self.dat / market / "60" / (number + ".DAT")
 
-    def tested(self, *, download=False, allow_cache_mutation=False,
+    def run_checked(self, *, download=False, allow_cache_mutation=False,
                sdk=None, codes=(A.ANCHORS[0],)):
         output = []
         result = M.run(self.dat, self.work, tuple(codes),
@@ -116,7 +116,7 @@ class QMTNov13RefetchTests(unittest.TestCase):
         return result
 
     def test_01_default_preflight_never_imports_or_calls_sdk(self):
-        report = self.tested()
+        report = self.run_checked()
         self.assertEqual(report["status"],"REFETCH_PREFLIGHT_ONLY")
         self.assertFalse(report["QMT_download_called"])
         self.assertEqual(self.dat_file(A.ANCHORS[0]).read_bytes(),self.original)
@@ -125,13 +125,13 @@ class QMTNov13RefetchTests(unittest.TestCase):
     def test_02_cache_mutation_permission_required_for_api_download(self):
         sdk=FakeSDK(self)
         with self.assertRaisesRegex(ValueError,"REFETCH_CACHE_MUTATION_NOT_AUTHORIZED"):
-            self.tested(download=True,sdk=sdk)
+            self.run_checked(download=True,sdk=sdk)
         self.assertEqual(sdk.download_calls,[])
         self.assertFalse(self.work.exists())
 
     def test_03_exact_241_from_api_and_changed_DAT_yields_private_candidate(self):
         sdk=FakeSDK(self)
-        report=self.tested(download=True,allow_cache_mutation=True,sdk=sdk)
+        report=self.run_checked(download=True,allow_cache_mutation=True,sdk=sdk)
         self.assertEqual(sdk.download_calls,[A.ANCHORS[0]])
         self.assertEqual(len(sdk.local_calls),2)
         self.assertEqual(len(sdk.api_calls),1)
@@ -156,14 +156,14 @@ class QMTNov13RefetchTests(unittest.TestCase):
 
     def test_04_api_remains_truncated_has_no_candidate(self):
         sdk=FakeSDK(self,after_local=169,api_after=169)
-        report=self.tested(download=True,allow_cache_mutation=True,sdk=sdk)
+        report=self.run_checked(download=True,allow_cache_mutation=True,sdk=sdk)
         self.assertEqual(report["codes_with_exact_241_post_refetch"],0)
         self.assertIsNone(report["results"][0]["candidate_private_sha256"])
         self.assertFalse((self.work/"candidates").exists())
 
     def test_05_api_full_but_explicit_dat_still_169_not_accepted(self):
         sdk=FakeSDK(self,after_local=169,api_after=241)
-        report=self.tested(download=True,allow_cache_mutation=True,sdk=sdk)
+        report=self.run_checked(download=True,allow_cache_mutation=True,sdk=sdk)
         self.assertEqual(report["codes_with_exact_241_post_refetch"],0)
         self.assertEqual(report["results"][0]["api_bars"],241)
         self.assertEqual(report["results"][0]["post_download_explicit_dat_bars"],169)
@@ -171,21 +171,21 @@ class QMTNov13RefetchTests(unittest.TestCase):
     def test_06_unchanged_dat_but_grid_claims_full_hard_fails(self):
         sdk=FakeSDK(self,change_source=False,api_after=241,after_local=241)
         with self.assertRaisesRegex(ValueError,"REFETCH_GRID_CHANGED_WITHOUT_DAT_PROVENANCE"):
-            self.tested(download=True,allow_cache_mutation=True,sdk=sdk)
+            self.run_checked(download=True,allow_cache_mutation=True,sdk=sdk)
         self.assertEqual(sdk.download_calls,[A.ANCHORS[0]])
         self.assertFalse((self.work/"candidates").exists())
 
     def test_07_existing_backup_blocks_repeat_download(self):
         first=FakeSDK(self)
-        self.tested(download=True,allow_cache_mutation=True,sdk=first)
+        self.run_checked(download=True,allow_cache_mutation=True,sdk=first)
         second=FakeSDK(self)
         with self.assertRaisesRegex(ValueError,"REFETCH_BACKUP_EXISTS_REVIEW_REQUIRED"):
-            self.tested(download=True,allow_cache_mutation=True,sdk=second)
+            self.run_checked(download=True,allow_cache_mutation=True,sdk=second)
         self.assertEqual(second.download_calls,[])
 
     def test_08_unallowlisted_code_blocked_before_any_file_operation(self):
         with self.assertRaisesRegex(ValueError,"REFETCH_CODES_NOT_ALLOWLISTED"):
-            self.tested(codes=("000001.SH",))
+            self.run_checked(codes=("000001.SH",))
         self.assertFalse(self.work.exists())
 
     def test_09_workspace_must_not_be_below_source_DAT(self):
@@ -195,11 +195,11 @@ class QMTNov13RefetchTests(unittest.TestCase):
     def test_10_missing_dat_source_refused(self):
         self.dat_file(A.ANCHORS[0]).unlink()
         with self.assertRaisesRegex(ValueError,"REFETCH_SOURCE_DAT_MISSING_OR_AMBIGUOUS"):
-            self.tested()
+            self.run_checked()
 
     def test_11_user_requested_three_anchor_bound(self):
         sdk=FakeSDK(self)
-        report=self.tested(download=True,allow_cache_mutation=True,
+        report=self.run_checked(download=True,allow_cache_mutation=True,
                            sdk=sdk,codes=A.ANCHORS)
         self.assertEqual(report["completed_codes"],3)
         self.assertEqual(len(sdk.download_calls),3)
@@ -212,7 +212,7 @@ class QMTNov13RefetchTests(unittest.TestCase):
 
     def test_13_if_preexisting_grid_241_skip_download(self):
         sdk=FakeSDK(self,before_local=241)
-        report=self.tested(download=True,allow_cache_mutation=True,sdk=sdk)
+        report=self.run_checked(download=True,allow_cache_mutation=True,sdk=sdk)
         self.assertEqual(sdk.download_calls,[])
         self.assertFalse(report["QMT_download_called"])
         self.assertEqual(report["codes_with_exact_241_post_refetch"],0)
@@ -226,7 +226,7 @@ class QMTNov13RefetchTests(unittest.TestCase):
             raise RuntimeError("vendor unavailable, no synthetic recovery")
         sdk.download_history_data=broken
         with self.assertRaisesRegex(RuntimeError,"vendor unavailable"):
-            self.tested(download=True,allow_cache_mutation=True,sdk=sdk)
+            self.run_checked(download=True,allow_cache_mutation=True,sdk=sdk)
         backups=list(self.work.glob("600000_SH/*.DAT"))
         self.assertEqual(len(backups),1)
         self.assertEqual(backups[0].read_bytes(),self.original)
@@ -252,7 +252,7 @@ class QMTNov13RefetchTests(unittest.TestCase):
 
     def test_16_api_and_explicit_dat_both_241_but_values_disagree_quarantined(self):
         sdk=FakeSDK(self,api_price_shift=1.)
-        report=self.tested(download=True,allow_cache_mutation=True,sdk=sdk)
+        report=self.run_checked(download=True,allow_cache_mutation=True,sdk=sdk)
         self.assertEqual(report["results"][0]["api_bars"],241)
         self.assertEqual(report["results"][0]["post_download_explicit_dat_bars"],241)
         self.assertFalse(report["results"][0][
@@ -260,6 +260,33 @@ class QMTNov13RefetchTests(unittest.TestCase):
         self.assertIsNone(report["results"][0]["candidate_private_sha256"])
         self.assertEqual(report["codes_with_exact_241_post_refetch"],0)
         self.assertFalse((self.work/"candidates").exists())
+
+
+    def test_17_any_prior_stock_preimage_blocks_changed_sha_retry(self):
+        # A previous QMT download may have changed the DAT. Refuse any
+        # stock-folder preimage even if its filename has a DIFFERENT SHA.
+        stock = A.ANCHORS[0]
+        folder = self.work / "600000_SH"
+        folder.mkdir(parents=True)
+        (folder / ("preimage-" + "0"*64 + ".DAT")).write_bytes(b"old snapshot")
+        sdk = FakeSDK(self)
+        with self.assertRaisesRegex(ValueError,
+                                     "REFETCH_BACKUP_EXISTS_REVIEW_REQUIRED"):
+            self.run_checked(download=True, allow_cache_mutation=True, sdk=sdk)
+        self.assertEqual(sdk.download_calls, [])
+        self.assertEqual(self.dat_file(stock).read_bytes(), self.original)
+
+    def test_18_prior_partial_backup_artifact_fail_closed_before_download(self):
+        # Interrupted backup copy is not a fresh run; never clobber.
+        folder = self.work / "600000_SH"
+        folder.mkdir(parents=True)
+        (folder / "preimage-incomplete.DAT.part").write_bytes(b"partial")
+        sdk = FakeSDK(self)
+        with self.assertRaisesRegex(ValueError,
+                                     "REFETCH_BACKUP_EXISTS_REVIEW_REQUIRED"):
+            self.run_checked(download=True, allow_cache_mutation=True, sdk=sdk)
+        self.assertEqual(sdk.download_calls, [])
+        self.assertFalse((self.work / "candidates").exists())
 
 
 if __name__=="__main__":

@@ -204,6 +204,10 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print,
                 checkpoint(failure_stage, anchor_index)
         checkpoint("REPORT_OUTPUT", anchor_index)
         results.append(record)
+        if not record["dates"]:
+            # An SDK or schema failure is not missing data; make that
+            # classification visible in the aggregate summary as well.
+            counts[record["status"]] += 1
         for item in record["dates"]:
             counts[item["grid_status"]] += 1
         emit("QMT_LOCAL_NATIVE_SOURCE=" + json.dumps(record, sort_keys=True))

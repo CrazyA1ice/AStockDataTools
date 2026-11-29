@@ -115,7 +115,7 @@ class LegacyStockDayTests(unittest.TestCase):
             M._stock_keys(self.day.isoformat(), self.ws, sha)
 
     def test_05_daily_workspace_symlink_is_fatal(self):
-        with patch.object(Path, "is_symlink",
+        with patch.object(Path, "is_symlink", autospec=True,
                           side_effect=lambda path: path == self.ws/"daily"):
             with self.assertRaisesRegex(ValueError, "DAILY_DIRECTORY_INVALID"):
                 M._stock_keys(self.day.isoformat(), self.ws,

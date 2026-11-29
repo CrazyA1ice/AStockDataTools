@@ -113,6 +113,11 @@ def snapshot_original(code, entry, work):
     folder = Path(work) / code.replace(".", "_")
     _no_symlink_parents(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    # The first history download can replace the DAT and therefore change
+    # its SHA. A second run must NOT treat that new SHA as a fresh original
+    # and silently create another backup/download cycle. Any artifact in the
+    # stock-specific preimage folder requires explicit human review.
+    require(not any(folder.iterdir()), "REFETCH_BACKUP_EXISTS_REVIEW_REQUIRED")
     dest = folder / ("preimage-" + entry["fingerprint"]["sha256"] + ".DAT")
     _no_symlink_parents(dest)
     require(not dest.exists(), "REFETCH_BACKUP_EXISTS_REVIEW_REQUIRED")

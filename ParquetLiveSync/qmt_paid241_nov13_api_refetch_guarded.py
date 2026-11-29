@@ -126,6 +126,18 @@ def snapshot_original(code, entry, work):
     return dest
 
 
+def _explicit_local_clock(root, code, sdk):
+    data = sdk.get_local_data(
+        field_list=list(N.FIELDS)+["time"], stock_list=[code],
+        period="1m", start_time="20261113000000",
+        end_time="20261113235959", count=-1,
+        dividend_type="none", fill_data=False, data_dir=str(root))
+    rows, shape = N.normalize(data, code)
+    require(shape in ("XT_FIELD_BY_STOCK_TIMES", "XT_STOCK_FRAME"),
+            "REFETCH_LOCAL_AFTER_SDK_UNSUPPORTED")
+    return A.classify(rows, DAY)
+
+
 def api_response_to_rows(result, code):
     require(type(result) is dict and code in result,
             "REFETCH_API_STOCK_MISSING")
@@ -170,6 +182,27 @@ def run(root, work, codes=A.ANCHORS, *, download=False,
         # attempt. Never silently overwrite an existing backup/pre-image.
         require(N.fingerprint(source) == original,
                 "REFETCH_SOURCE_CHANGED_BEFORE_API")
+        before_grid = _explicit_local_clock(root, code, xtdata)
+        require(N.fingerprint(source) == original,
+                "REFETCH_SOURCE_CHANGED_BEFORE_API")
+        if before_grid["grid_status"] == "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED":
+            outcomes.append({
+                "stock": code, "date": DAY.isoformat(),
+                "status": "ALREADY_LOCAL_EXACT_241_NO_DOWNLOAD",
+                "before_dat_sha256": original["sha256"],
+                "after_dat_sha256": original["sha256"],
+                "qmt_dat_changed_by_api": False, "QMT_download_called": False,
+                "api_bars": None,
+                "post_download_explicit_dat_bars": before_grid["bars"],
+                "post_download_explicit_dat_grid_status": before_grid["grid_status"],
+                "candidate_private_sha256": None,
+                "candidate_is_private_and_uncertified": True,
+                "official_day_ohlcva_verified": False,
+                "purchased_241_semantics_verified": False,
+            })
+            emit("QMT_NOV13_API_REFETCH_STOCK=" +
+                 json.dumps(outcomes[-1], sort_keys=True))
+            continue
         # Official xtdata API: no data_dir kwarg, writes terminal-managed DAT.
         # incrementally=False to request history, not only the last suffix.
         # Some client variants reject this flag; then FAIL CLOSED.
@@ -185,17 +218,13 @@ def run(root, work, codes=A.ANCHORS, *, download=False,
         # The API could return 241 bars from some cache independent from
         # our explicitly inspected DAT directory. Treat this as provisional,
         # not as proof that the physical local DAT is now 241.
-        local_response = xtdata.get_local_data(
-            field_list=list(N.FIELDS)+["time"],stock_list=[code],
-            period="1m",start_time="20261113000000",
-            end_time="20261113235959",count=-1,
-            dividend_type="none",fill_data=False,data_dir=str(root))
-        native, shape = N.normalize(local_response, code)
-        require(shape in ("XT_FIELD_BY_STOCK_TIMES", "XT_STOCK_FRAME"),
-                "REFETCH_LOCAL_AFTER_SDK_UNSUPPORTED")
-        local_grid = A.classify(native, DAY)
+        local_grid = _explicit_local_clock(root, code, xtdata)
         require(N.fingerprint(source) == after,
                 "REFETCH_SOURCE_CHANGED_DURING_POST_READ")
+        require(original != after
+                or local_grid["grid_status"] !=
+                    "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED",
+                "REFETCH_GRID_CHANGED_WITHOUT_DAT_PROVENANCE")
         exact = (grid["grid_status"] ==
                  "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED"
                  and local_grid["grid_status"] ==
@@ -210,6 +239,8 @@ def run(root, work, codes=A.ANCHORS, *, download=False,
             "after_dat_sha256": after["sha256"],
             "qmt_dat_changed_by_api": original != after,
             "backup_preimage_sha256": sha_file(saved[code]),
+            "before_explicit_dat_grid_status": before_grid["grid_status"],
+            "QMT_download_called": True,
             "api_bars": grid["bars"],
             "api_grid_status": grid["grid_status"],
             "post_download_explicit_dat_bars": local_grid["bars"],
@@ -226,7 +257,8 @@ def run(root, work, codes=A.ANCHORS, *, download=False,
         "date": DAY.isoformat(), "requested_codes": list(codes),
         "completed_codes": len(outcomes), "codes_with_exact_241_post_refetch":
             sum(item["candidate_private_sha256"] is not None for item in outcomes),
-        "results": outcomes, "QMT_download_called": True,
+        "results": outcomes,
+        "QMT_download_called": any(r["QMT_download_called"] for r in outcomes),
         "qmt_cache_may_be_modified": True,
         "other_QMT_cache_files_not_audited": True,
         "original_dat_preimages_saved_in_private_workspace": True,
@@ -270,6 +302,7 @@ def main(argv=None):
             "REFETCH_API_STOCK_MISSING", "REFETCH_API_UNEXPECTED_BAR_COUNT",
             "REFETCH_LOCAL_AFTER_SDK_UNSUPPORTED",
             "REFETCH_SOURCE_CHANGED_DURING_POST_READ",
+            "REFETCH_GRID_CHANGED_WITHOUT_DAT_PROVENANCE",
         }
         value = str(exc)
         print(json.dumps({

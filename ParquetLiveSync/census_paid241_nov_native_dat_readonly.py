@@ -143,7 +143,8 @@ def inspect_stock(root, code, path, reader):
     }
 
 
-def run(root, *, max_stocks=30, reader=None, progress=print, detail_limit=12):
+def run(root, *, max_stocks=30, reader=None, progress=print, detail_limit=12,
+        on_stock=None):
     root = Path(root)
     if type(detail_limit) is not int or not 0 <= detail_limit <= MAX_DETAILS:
         raise ValueError("BATCH_DAT_DETAIL_LIMIT_INVALID")
@@ -163,6 +164,10 @@ def run(root, *, max_stocks=30, reader=None, progress=print, detail_limit=12):
     for i, code in enumerate(anchored_first, 1):
         result = inspect_stock(root, code, inventory[code], reader)
         by_stock[result["read_status"]] += 1
+        if on_stock is not None:
+            # Consumer can compare genuine date-wise cached grid results
+            # against authenticated local ledger stock IDs in memory only.
+            on_stock(code, result)
         if result["days"]:
             for item in result["days"]:
                 by_date[item["day"]][item["grid_status"]] += 1

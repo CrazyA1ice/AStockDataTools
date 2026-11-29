@@ -208,5 +208,16 @@ class ProjectScopedRootRehomeTests(unittest.TestCase):
                          "REHOME_UNKNOWN_ERROR")
 
 
+    def test_16_nested_git_metadata_pointer_never_moved(self):
+        src=self.plain()
+        pointer=src/"scratch"/".git"
+        pointer.write_text("gitdir: C:/unknown/worktree-owner/.git/worktrees/abc",
+                           encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,
+                "REHOME_NESTED_GIT_METADATA_BLOCKED"):
+            self.run_script(apply=True)
+        self.assertTrue(src.is_dir())
+
+
 if __name__ == "__main__":
     unittest.main()

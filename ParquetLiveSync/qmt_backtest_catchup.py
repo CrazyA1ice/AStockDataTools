@@ -14,6 +14,7 @@ import argparse
 from datetime import date
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import qmt_backtest_bulk_private as B
@@ -93,9 +94,91 @@ def _save_plan(work, plan, sha):
     return path
 
 
+def load_pinned_plan(work, start, end, expected_sha, *, minimum=4000):
+    """Reuse immutable original sector snapshot rather than QMT's changing list.
+
+    The persisted 2026-10/11 plan is the only permitted source for resume.
+    This function is read-only; it rejects altered or noncanonical JSON.
+    """
+    B.require(isinstance(expected_sha, str)
+              and re.fullmatch(r"[0-9a-f]{64}", expected_sha) is not None,
+              "CATCHUP_PINNED_PLAN_SHA_REQUIRED")
+    B.requested_window(start, end)
+    root = B.check_work(work) / "coverage"
+    B.require(not root.is_symlink(), "CATCHUP_COVERAGE_DIR_LINKED")
+    file = root / f"catchup-{start:%Y%m%d}-{end:%Y%m%d}.json"
+    B.require(file.is_file() and not file.is_symlink(),
+              "CATCHUP_PINNED_PLAN_MISSING")
+    body = file.read_bytes()
+    B.require(hashlib.sha256(body).hexdigest() == expected_sha,
+              "CATCHUP_PINNED_PLAN_FILE_SHA_CHANGED")
+    plan = json.loads(body)
+    B.require(body == B.canonical(plan)
+              and plan.get("format") == FORMAT
+              and plan.get("window") == [str(start), str(end)]
+              and plan.get("sector_name") == SECTOR
+              and plan.get("batch_size") == BATCH_SIZE
+              and plan.get("bj_excluded_unproven_units") is True
+              and plan.get("universe_is_current_snapshot_not_historical_full_membership") is True
+              and plan.get("original_market_write_authorized") is False,
+              "CATCHUP_PINNED_PLAN_IDENTITY_INVALID")
+    codes = plan.get("stocks")
+    B.require(isinstance(codes, list)
+              and minimum <= len(codes) <= 8000
+              and codes == sorted(set(codes))
+              and all(B.normal_stock(code) == code and
+                      code.endswith((".SH", ".SZ")) for code in codes),
+              "CATCHUP_PINNED_STOCK_UNIVERSE_INVALID")
+    batches = [codes[i:i + BATCH_SIZE]
+               for i in range(0, len(codes), BATCH_SIZE)]
+    B.require(plan.get("batches") == batches,
+              "CATCHUP_PINNED_BATCH_SPLIT_CHANGED")
+    return plan, expected_sha
+
+
+def verify_completed_batch(work, start, end, plan_sha, plan_file,
+                           index, stocks, receipt_path):
+    """Require real current SHA-backed stockday evidence before skipping batch."""
+    receipt = O._load(receipt_path)
+    B.require(receipt.get("format") == FORMAT
+              and receipt.get("status") == "BATCH_PRIVATE_EVIDENCE_WRITTEN"
+              and receipt.get("plan_sha256") == plan_sha
+              and receipt.get("plan_file_sha256") == B.sha_file(plan_file)
+              and receipt.get("index") == index
+              and receipt.get("window") == [str(start), str(end)]
+              and receipt.get("stocks") == stocks
+              and receipt.get("market_files_written") is False,
+              "CATCHUP_PREVIOUS_BATCH_RECEIPT_INVALID")
+    coverage = V.audit(work, start, end, stocks)
+    B.require(coverage["calendar_proven"], "CATCHUP_REUSED_BATCH_CALENDAR_MISSING")
+    prior = receipt.get("stockday_coverage", {})
+    fields = {
+        "expected_if_continuously_listed":
+            coverage["expected_stockdays_if_continuously_listed"],
+        "native_1m_complete": coverage["native_1m_complete_stockdays"],
+        "qmt_1d_observed": coverage["qmt_1d_observed_stockdays"],
+        "calibrated_overlay_1min":
+            coverage["calibrated_overlay_1min_stockdays"],
+        "qmt_1d_gap_stockdays": coverage["qmt_1d_gap_stockdays"],
+        "minute_gap_stockdays": coverage["native_1m_gap_stockdays"],
+        "gap_examples": coverage["gap_examples"][:12],
+    }
+    B.require(all(prior.get(key) == val for key, val in fields.items()),
+              "CATCHUP_REUSED_BATCH_COVERAGE_CHANGED")
+    detail = receipt.get("calibrated_detail")
+    B.require(isinstance(detail, list) and len(detail) == len(stocks)
+              and {x.get("stock") for x in detail} == set(stocks)
+              and sum(x.get("status") in
+                  ("CALIBRATED_PRIVATE_SHARD", "REUSED_CALIBRATED")
+                  for x in detail) == receipt.get("calibrated_1m_stocks"),
+              "CATCHUP_REUSED_BATCH_DETAIL_CHANGED")
+    return coverage
+
+
 def run(root, work, start, end, *, action="plan", start_batch=0,
         max_batches=1, download=False, allow_cache_mutation=False,
-        reader=None, minimum=4000, expected_plan_sha=None, emit=print):
+        reader=None, minimum=4000, expected_plan_sha=None,
+        use_pinned_plan=False, emit=print):
     B.require(action in ("plan", "run", "recover"), "CATCHUP_ACTION_UNKNOWN")
     B.require(not download or (action == "run" and allow_cache_mutation),
               "CATCHUP_DOWNLOAD_EXPLICIT_TWO_FLAGS")
@@ -106,18 +189,26 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
     B.require(type(start_batch) is int and start_batch >= 0
               and type(max_batches) is int and 1 <= max_batches <= 500,
               "CATCHUP_BATCH_RANGE_INVALID")
-    if reader is None:
-        from xtquant import xtdata as reader
-    plan, sha = make_plan(start, end, reader, minimum=minimum)
-    B.require(expected_plan_sha is None or expected_plan_sha == sha,
-              "CATCHUP_PINNED_SECTOR_PLAN_SHA_CHANGED")
+    if use_pinned_plan:
+        plan, sha = load_pinned_plan(work, start, end,
+                                    expected_plan_sha, minimum=minimum)
+    else:
+        if reader is None:
+            from xtquant import xtdata as reader
+        plan, sha = make_plan(start, end, reader, minimum=minimum)
+        B.require(expected_plan_sha is None or expected_plan_sha == sha,
+                  "CATCHUP_PINNED_SECTOR_PLAN_SHA_CHANGED")
     overview = _summary(plan, sha, action)
     emit("QMT_BACKTEST_CATCHUP_PLAN=" + json.dumps(overview, sort_keys=True,
                                                   ensure_ascii=False))
     if action == "plan":
         return overview
     B.require(start_batch < len(plan["batches"]), "CATCHUP_BATCH_INDEX_TOO_LARGE")
-    plan_file = _save_plan(work, plan, sha)
+    if reader is None:
+        from xtquant import xtdata as reader
+    plan_file = (_save_plan(work, plan, sha) if not use_pinned_plan
+                 else B.check_work(work) / "coverage"
+                 / f"catchup-{start:%Y%m%d}-{end:%Y%m%d}.json")
     verified_calibration = O.load_cal(root, work)
     completed, already, isolated = [], 0, 0
     folder = _folder(work)
@@ -126,15 +217,18 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
         stocks = plan["batches"][index]
         output = folder / f"batch-{sha[:16]}-{index:04d}.json"
         if output.exists():
-            receipt = O._load(output)
-            B.require(receipt.get("format") == FORMAT
-                      and receipt.get("plan_sha256") == sha
-                      and receipt.get("index") == index
-                      and receipt.get("stocks") == stocks
-                      and receipt.get("market_files_written") is False,
-                      "CATCHUP_PREVIOUS_BATCH_RECEIPT_INVALID")
+            coverage = verify_completed_batch(
+                work, start, end, sha, plan_file, index, stocks, output)
             already += 1
-            emit("QMT_BACKTEST_CATCHUP_BATCH_REUSED=" + str(index))
+            emit("QMT_BACKTEST_CATCHUP_BATCH_REUSED=" + json.dumps({
+                "index": index, "verified_native_1m_stockdays":
+                    coverage["native_1m_complete_stockdays"],
+                "verified_calibrated_1m_stockdays":
+                    coverage["calibrated_overlay_1min_stockdays"],
+                "verified_qmt_1d_stockdays":
+                    coverage["qmt_1d_observed_stockdays"],
+                "no_redownload": True,
+            }, sort_keys=True))
             continue
         emit("QMT_BACKTEST_CATCHUP_BATCH_START=" + json.dumps({
             "index": index, "batch_size": len(stocks),
@@ -229,6 +323,7 @@ def main(argv=None):
     ap.add_argument("--start-batch", type=int, default=0)
     ap.add_argument("--max-batches", type=int, default=1)
     ap.add_argument("--expected-plan-sha256")
+    ap.add_argument("--use-pinned-plan", action="store_true")
     ap.add_argument("--download", action="store_true")
     ap.add_argument("--allow-qmt-cache-mutation", action="store_true")
     args = ap.parse_args(argv)
@@ -237,6 +332,7 @@ def main(argv=None):
                      action=args.action, start_batch=args.start_batch,
                      max_batches=args.max_batches,
                      expected_plan_sha=args.expected_plan_sha256,
+                     use_pinned_plan=args.use_pinned_plan,
                      download=args.download,
                      allow_cache_mutation=args.allow_qmt_cache_mutation)
         print("QMT_BACKTEST_CATCHUP_COMPLETE=" +

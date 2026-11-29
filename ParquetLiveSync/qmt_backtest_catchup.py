@@ -95,7 +95,7 @@ def _save_plan(work, plan, sha):
 
 def run(root, work, start, end, *, action="plan", start_batch=0,
         max_batches=1, download=False, allow_cache_mutation=False,
-        reader=None, minimum=4000, emit=print):
+        reader=None, minimum=4000, expected_plan_sha=None, emit=print):
     B.require(action in ("plan", "run", "recover"), "CATCHUP_ACTION_UNKNOWN")
     B.require(not download or (action == "run" and allow_cache_mutation),
               "CATCHUP_DOWNLOAD_EXPLICIT_TWO_FLAGS")
@@ -109,6 +109,8 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
     if reader is None:
         from xtquant import xtdata as reader
     plan, sha = make_plan(start, end, reader, minimum=minimum)
+    B.require(expected_plan_sha is None or expected_plan_sha == sha,
+              "CATCHUP_PINNED_SECTOR_PLAN_SHA_CHANGED")
     overview = _summary(plan, sha, action)
     emit("QMT_BACKTEST_CATCHUP_PLAN=" + json.dumps(overview, sort_keys=True,
                                                   ensure_ascii=False))
@@ -226,6 +228,7 @@ def main(argv=None):
     ap.add_argument("--action", choices=("plan", "run", "recover"), default="plan")
     ap.add_argument("--start-batch", type=int, default=0)
     ap.add_argument("--max-batches", type=int, default=1)
+    ap.add_argument("--expected-plan-sha256")
     ap.add_argument("--download", action="store_true")
     ap.add_argument("--allow-qmt-cache-mutation", action="store_true")
     args = ap.parse_args(argv)
@@ -233,6 +236,7 @@ def main(argv=None):
         result = run(args.root, args.work, args.start, args.end,
                      action=args.action, start_batch=args.start_batch,
                      max_batches=args.max_batches,
+                     expected_plan_sha=args.expected_plan_sha256,
                      download=args.download,
                      allow_cache_mutation=args.allow_qmt_cache_mutation)
         print("QMT_BACKTEST_CATCHUP_COMPLETE=" +

@@ -311,7 +311,7 @@ class BatchTests(unittest.TestCase):
             columns = list(B.FIELDS)
             def iterrows(self):
                 for ix, r in enumerate(bars(date(2026, 9, 30))[1:]):
-                    yield r["datetime_cn"], dict(r)
+                    yield int(datetime.fromisoformat(r["datetime_cn"]).timestamp() * 1000), dict(r)
         overlap_gate = {
             "offset_ms": 0,
             "volume": {"factor": 1.0},
@@ -335,7 +335,7 @@ class BatchTests(unittest.TestCase):
             columns = list(B.FIELDS)
             def iterrows(self):
                 for r in bars(date(2026, 9, 30))[-169:]:
-                    yield r["datetime_cn"], dict(r)
+                    yield int(datetime.fromisoformat(r["datetime_cn"]).timestamp() * 1000), dict(r)
         with patch.object(B, "read_qmt", return_value={"600000.SH": CacheFrame()}):
             result = B.run(Path(self.tmp.name), self.work,
                            self.day, self.day, ["600000.SH"],

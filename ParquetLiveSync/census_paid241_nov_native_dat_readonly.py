@@ -99,8 +99,22 @@ def _clock_sample(bars):
 
 
 def inspect_stock(root, code, path, reader):
-    """Never skip the after-hash, including when vendor SDK fails."""
-    before = N.fingerprint(path)
+    """Never skip the after-hash after a successful initial fingerprint."""
+    try:
+        before = N.fingerprint(path)
+    except (ValueError, OSError):
+        # A single empty/oversized/otherwise unreadable local DAT is
+        # not proof of absence of market rows. Report as uncovered and
+        # continue other stocks; SHA drift AFTER a valid read still aborts.
+        return {
+            "stock": code,
+            "read_status": "NATIVE_DAT_INITIAL_SHA_UNVERIFIABLE",
+            "days": [],
+            "source_sha_verified_before_after": False,
+            "source_sha256": None,
+            "market_modified": False,
+            "all_stock_241_month_source_certified": False,
+        }
     source_status = "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED"
     days = []
     try:

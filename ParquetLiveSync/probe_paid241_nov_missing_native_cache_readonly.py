@@ -27,6 +27,20 @@ DAYS = tuple(date.fromisoformat(day) for day in (
 ANCHORS = N.CODES
 
 
+
+def source_path(root, code):
+    """Resolve only two documented QMT native DAT spellings for an anchor."""
+    number, market = code.split(".")
+    if code not in ANCHORS:
+        raise ValueError("QMT_NATIVE_READONLY_ANCHORS_INVALID")
+    base = Path(root) / market / "60"
+    choices = (base / (number + ".DAT"), base / (code + ".DAT"))
+    existing = [path for path in choices if path.is_file() or path.is_symlink()]
+    if len(existing) > 1:
+        raise ValueError("QMT_NATIVE_READONLY_DUPLICATE_DAT_VARIANTS")
+    return existing[0] if existing else choices[0]
+
+
 def classify(rows, day):
     """Strict physical 241/240 clock census, not a daily-value admission."""
     selected = [r for r in rows
@@ -76,7 +90,7 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
     counts = Counter()
     results = []
     for code in codes:
-        path = N.path_for(root, code)
+        path = source_path(root, code)
         if not path.is_file() or path.is_symlink():
             record = {
                 "stock": code,

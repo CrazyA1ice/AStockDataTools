@@ -35,6 +35,12 @@ RTOL = 1e-8
 TOLS = {"open": PRICE_ABS, "high": PRICE_ABS, "low": PRICE_ABS,
         "close": PRICE_ABS, "volume": VOLUME_ABS, "amount": AMOUNT_ABS}
 FULL_240 = sorted(A.P.GRID)[1:]
+# Pure ratio hypotheses; no transformation is ever applied to source files.
+VOLUME_FACTORS = (0.0001, 0.001, 0.01, 0.1, 1., 10., 100., 1000., 10000.)
+VOLUME_FACTOR_REL_TOL = 0.002
+VOLUME_FACTOR_MIN_PAIRS = 100
+VOLUME_FACTOR_MIN_FIT = 0.96
+VOLUME_FACTOR_MIN_SEPARATION = 0.15
 
 
 def _assert(condition, why):
@@ -154,6 +160,57 @@ def _native_for_anchors(datadir, *, reader=None):
     return output
 
 
+def diagnose_volume_factor(folded, legacy):
+    """Evidence: legacy_240_volume approximately native_241_folded_volume*factor.
+
+    Only counts and one whitelisted hypothesis factor are disclosed. We do
+    not infer units from field names or call any price/market API here.
+    """
+    if len(folded) != len(legacy) or len(folded) != 240:
+        raise ValueError("VALUE_PILOT_FACTOR_ROW_COUNT_INVALID")
+    paired = []
+    zeros_unpaired = 0
+    for left, right in zip(folded, legacy):
+        qmt, old = float(left["volume"]), float(right["volume"])
+        if not (math.isfinite(qmt) and math.isfinite(old)
+                and qmt >= 0 and old >= 0):
+            raise ValueError("VALUE_PILOT_FACTOR_INVALID_VOLUME")
+        if (qmt > 0) != (old > 0):
+            zeros_unpaired += 1
+        elif qmt > 0:
+            paired.append((qmt, old))
+    base = {"direction": "legacy_240_volume_equals_folded_native_volume_times_factor",
+            "positive_pairs": len(paired),
+            "unpaired_zero_minute_count": zeros_unpaired,
+            "ratio_hypothesis_not_source_certification": True}
+    if len(paired) < VOLUME_FACTOR_MIN_PAIRS or zeros_unpaired:
+        return {**base, "status": "INSUFFICIENT_OR_ZERO_PATTERN_DISAGREEMENT",
+                "candidate_factor": None}
+    ranked = []
+    for factor in VOLUME_FACTORS:
+        hits = sum(math.isclose(old, qmt * factor,
+                                rel_tol=VOLUME_FACTOR_REL_TOL,
+                                abs_tol=VOLUME_ABS)
+                   for qmt, old in paired)
+        ranked.append((hits, factor))
+    ranked.sort(key=lambda x: (-x[0], x[1]))
+    best, second = ranked[0], ranked[1]
+    fit = best[0] / len(paired)
+    other = second[0] / len(paired)
+    if fit < VOLUME_FACTOR_MIN_FIT or fit-other < VOLUME_FACTOR_MIN_SEPARATION:
+        return {**base, "status": "RATIO_UNRESOLVED_OR_NOT_SINGLE_FACTOR",
+                "candidate_factor": None,
+                "best_fit_count": best[0], "runner_up_fit_count": second[0]}
+    return {**base, "status": "HIGH_FIT_WHITELISTED_RATIO_DIAGNOSTIC_ONLY",
+            "candidate_factor": best[1], "best_fit_count": best[0],
+            "runner_up_fit_count": second[0],
+            "scaled_mismatched_240_minute_count": sum(
+                not math.isclose(float(a["volume"]) * best[1],
+                                 float(b["volume"]), rel_tol=VOLUME_FACTOR_REL_TOL,
+                                 abs_tol=VOLUME_ABS)
+                for a, b in zip(folded, legacy))}
+
+
 def compare_day(native, legacy, day, code):
     """Never grant certification; report per-field mismatch BAR counts only."""
     if not legacy:
@@ -196,6 +253,7 @@ def compare_day(native, legacy, day, code):
         "legacy_240_bar_count": len(legacy),
         "native_241_bar_count": len(selected),
         "per_field_mismatched_minute_bars": mismatched,
+        "volume_scale_probe": diagnose_volume_factor(folded, legacy),
         "independent_official_day_verified": False,
         "purchased_price_or_amount_scaling_verified": False,
     }

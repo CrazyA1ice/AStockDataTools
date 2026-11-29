@@ -79,6 +79,10 @@ def tree_hash(root, *, ignore_git_pointer=False):
             tp = kind(child)
             guard(tp in ("directory", "file"), "REHOME_UNSAFE_SOURCE_CONTENT")
             rel = child.relative_to(root).as_posix()
+            # A nested linked repository may hold an external worktree
+            # pointer. Renaming its parent would break Git registration.
+            guard(not (child.name.casefold() == ".git" and child.parent != root),
+                  "REHOME_NESTED_GIT_METADATA_BLOCKED")
             if ignore_git_pointer and child.parent == root and child.name == ".git":
                 guard(tp == "file", "REHOME_WORKTREE_GIT_MARKER_INVALID")
                 continue  # git worktree move legitimately rewrites its .git pointer

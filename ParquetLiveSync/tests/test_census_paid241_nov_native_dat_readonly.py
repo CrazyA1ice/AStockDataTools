@@ -213,5 +213,31 @@ class NativeBatchTests(unittest.TestCase):
             "NATIVE_LOCAL_NO_ROWS_FOR_DATE"],1)
 
 
+    def test_20_ledger_callback_receives_only_sha_verified_stock_results(self):
+        seen = {}
+        def observed(code, item):
+            self.assertTrue(item["source_sha_verified_before_after"])
+            self.assertFalse(item["all_stock_241_month_source_certified"])
+            seen[code] = item
+        report = M.run(self.root,max_stocks=0,reader=self.reader,
+                       on_stock=observed,detail_limit=0,
+                       progress=lambda _:None)
+        self.assertEqual(set(seen), set(self.codes))
+        self.assertEqual(len(seen), report["stock_count_checked"])
+        self.assertEqual([x["day"] for x in seen["600000.SH"]["days"]],
+                         [d.isoformat() for d in A.DAYS])
+        self.assertFalse(report["production_month_replacement_authorized"])
+
+    def test_21_in_memory_callback_failure_aborts_without_source_writes(self):
+        original = self.root / "SH" / "60" / "600000.DAT"
+        content = original.read_bytes()
+        def fail_ledger(code, item):
+            raise ValueError("synthetic-ledger-mismatch")
+        with self.assertRaisesRegex(ValueError,"synthetic-ledger-mismatch"):
+            M.run(self.root,max_stocks=0,reader=self.reader,
+                  on_stock=fail_ledger,progress=lambda _:None)
+        self.assertEqual(original.read_bytes(), content)
+
+
 if __name__=="__main__":
     unittest.main()

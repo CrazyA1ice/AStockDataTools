@@ -292,7 +292,7 @@ def _read_one(root, work, code, start, end):
     symbol = L.normal_symbol(code)
     paid_rows = []
     current = start.replace(day=1)
-    while current <= min(end, CUTOVER - timedelta(days=1)):
+    while start < CUTOVER and current <= min(end, CUTOVER - timedelta(days=1)):
         source = (root / (str(current.year) + ".parquet")
                   if current.year < 2026 else
                   root / f"{current.year}-{current.month:02}.parquet")

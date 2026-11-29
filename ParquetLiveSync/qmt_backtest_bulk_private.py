@@ -211,10 +211,7 @@ def _write_once(path, body):
 
 
 def save_private(work, period, code, start, end, rows, coverage):
-    """Immutable native-unit Parquet, private only; purchased compatibility FALSE."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-    from qmt_1m_pipeline import PRIVATE_SCHEMA
+    """Immutable native-unit Parquet + explicit zero-row gap receipt, no paid merge."""
     root = check_work(work)
     require(period in PERIOD and normal_stock(code) == code,
             "BULK_INVALID_OUTPUT_IDENTITY")
@@ -227,24 +224,43 @@ def save_private(work, period, code, start, end, rows, coverage):
     receipt_path = dest_dir / (stem + ".receipt.json")
     source_digest = hashlib.sha256(canonical(rows)).hexdigest()
     if receipt_path.exists():
-        require(data_path.is_file() and not data_path.is_symlink()
-                and not receipt_path.is_symlink(), "BULK_EXISTING_PAIR_BROKEN")
+        require(receipt_path.is_file() and not receipt_path.is_symlink(),
+                "BULK_EXISTING_RECEIPT_UNSAFE")
         stored = json.loads(receipt_path.read_bytes())
+        has_data = bool(rows)
+        require((data_path.is_file() and not data_path.is_symlink()) if has_data
+                else (not data_path.exists() and not data_path.is_symlink()),
+                "BULK_EXISTING_PAIR_BROKEN")
         require(stored.get("format") == FORMAT
                 and stored.get("stock") == code and stored.get("period") == period
                 and stored.get("window") == [str(start), str(end)]
-                and stored.get("sha256") == sha_file(data_path)
+                and (stored.get("sha256") == sha_file(data_path) if has_data
+                     else stored.get("sha256") is None)
                 and stored.get("coverage") == coverage
                 and stored.get("rows") == len(rows)
                 and stored.get("source_content_sha256") == source_digest,
                 "BULK_PRIOR_RECEIPT_CHANGED")
-        return {"stock": code, "period": period, "status": "REUSED_SHA_VERIFIED",
-                "rows": len(rows), "sha256": stored["sha256"]}
+        return {"stock": code, "period": period,
+                "status": "REUSED_SHA_VERIFIED" if has_data else "REUSED_NO_QUALIFIED_ROWS",
+                "rows": len(rows), "sha256": stored["sha256"],
+                "coverage": coverage}
     require(not data_path.exists() and not receipt_path.exists(),
             "BULK_UNRECEIPTED_FILE_REVIEW")
+    doc = {"format": FORMAT, "stock": code, "period": period,
+           "window": [str(start), str(end)], "rows": len(rows),
+           "sha256": None, "coverage": coverage,
+           "source_content_sha256": source_digest,
+           "source": "QMT_NATIVE_NONE_ADJUSTMENT",
+           "purchased_units_certified": False,
+           "backtest_canonical_promotion_authorized": False,
+           "market_files_written": False}
     if not rows:
+        _write_once(receipt_path, canonical(doc))
         return {"stock": code, "period": period, "status": "NO_QUALIFIED_ROWS",
                 "rows": 0, "coverage": coverage}
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from qmt_1m_pipeline import PRIVATE_SCHEMA
     table = pa.Table.from_pylist(rows, schema=PRIVATE_SCHEMA)
     require(table.num_rows == len(rows), "BULK_ROW_COUNT_MISMATCH")
     scratch = dest_dir / (stem + ".parquet.part")
@@ -262,14 +278,7 @@ def save_private(work, period, code, start, end, rows, coverage):
         out.flush()
         os.fsync(out.fileno())
     scratch.unlink()
-    doc = {"format": FORMAT, "stock": code, "period": period,
-           "window": [str(start), str(end)], "rows": len(rows),
-           "sha256": sha_file(data_path), "coverage": coverage,
-           "source_content_sha256": source_digest,
-           "source": "QMT_NATIVE_NONE_ADJUSTMENT",
-           "purchased_units_certified": False,
-           "backtest_canonical_promotion_authorized": False,
-           "market_files_written": False}
+    doc["sha256"] = sha_file(data_path)
     _write_once(receipt_path, canonical(doc))
     return {"stock": code, "period": period, "status": "PRIVATE_NATIVE_STAGE_VERIFIED",
             "rows": len(rows), "sha256": doc["sha256"], "coverage": coverage}

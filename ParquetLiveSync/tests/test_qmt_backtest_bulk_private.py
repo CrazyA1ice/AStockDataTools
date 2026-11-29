@@ -446,5 +446,61 @@ class BatchTests(unittest.TestCase):
         self.assertFalse((self.work / "calibration").exists())
 
 
+    def test_52_stage_cache_reads_without_history_mutation(self):
+        class SDK:
+            def get_trading_dates(self, *a, **kw):
+                return ["20261113"]
+            def download_history_data2(self, *a, **kw):
+                raise AssertionError("CACHE_READER_MUST_NOT_DOWNLOAD")
+        sdk = SDK()
+        with patch.object(B, "read_qmt", return_value={}):
+            report = B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                           ["600000.SH"], action="stage-cache", xtdata=sdk,
+                           emit=lambda _: None)
+        self.assertEqual(report["outcomes"], 2)
+        self.assertEqual(report["empty_shards"], 2)
+        self.assertFalse(report["QMT_history_download_called"])
+        self.assertFalse((self.work / "attempts").exists())
+        self.assertFalse(report["market_files_written"])
+
+    def test_53_once_attempt_blocks_retry_after_qmt_error(self):
+        class SDK:
+            calls = 0
+            def get_trading_dates(self, *a, **kw):
+                return ["20261113"]
+            def download_history_data2(self, *a, **kw):
+                self.calls += 1
+                raise RuntimeError("SDK_INTERRUPTED_AFTER_CACHE_WRITE")
+        sdk = SDK()
+        arguments = (Path(self.tmp.name), self.work, self.day, self.day, ["600000.SH"])
+        with self.assertRaisesRegex(RuntimeError, "SDK_INTERRUPTED"):
+            B.run(*arguments, action="stage", download=True,
+                  allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
+        self.assertEqual(sdk.calls, 1)
+        self.assertEqual(len(list((self.work / "attempts").glob("*.json"))), 1)
+        with self.assertRaisesRegex(ValueError, "BULK_EXISTING_FILE_REVIEW"):
+            B.run(*arguments, action="stage", download=True,
+                  allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
+        self.assertEqual(sdk.calls, 1)
+
+    def test_54_stage_cache_cannot_request_download(self):
+        with self.assertRaisesRegex(ValueError, "BULK_DOWNLOAD_TWO_FLAGS_REQUIRED"):
+            B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                  ["600000.SH"], action="stage-cache", download=True,
+                  allow_cache_mutation=True, xtdata=object(), emit=lambda _: None)
+
+    def test_55_cache_replay_provides_stable_absence_receipt(self):
+        class SDK:
+            def get_trading_dates(self, *a, **kw):
+                return ["20261113"]
+        args = (Path(self.tmp.name), self.work, self.day, self.day, ["600000.SH"])
+        with patch.object(B, "read_qmt", return_value={}):
+            first = B.run(*args, action="stage-cache", xtdata=SDK(), emit=lambda _: None)
+            second = B.run(*args, action="stage-cache", xtdata=SDK(), emit=lambda _: None)
+        self.assertEqual(first["empty_shards"], 2)
+        self.assertEqual(second["empty_shards"], 2)
+        self.assertEqual(second["review_shards"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

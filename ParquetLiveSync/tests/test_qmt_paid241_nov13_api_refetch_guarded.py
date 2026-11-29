@@ -45,6 +45,7 @@ class FakeSDK:
         self.api_after = api_after
         self.change_source = change_source
         self.before_local = before_local
+        self.current_local_by_code = {}
         self.download_calls = []
         self.local_calls = []
         self.api_calls = []
@@ -57,7 +58,7 @@ class FakeSDK:
         if self.change_source:
             self.test.dat_file(code).write_bytes(b"new QMT-owned physical cache bytes")
         if self.after_local is not None:
-            self.before_local = self.after_local
+            self.current_local_by_code[code] = self.after_local
 
     def get_local_data(self, **kwargs):
         self.local_calls.append(kwargs)
@@ -65,7 +66,8 @@ class FakeSDK:
         self.test.assertEqual(kwargs["period"],"1m")
         self.test.assertEqual(kwargs["data_dir"],str(self.test.dat))
         code = kwargs["stock_list"][0]
-        return {code:Frame(bars(count=self.before_local))}
+        return {code:Frame(bars(count=self.current_local_by_code.get(
+            code, self.before_local)))}
 
     def get_market_data_ex(self, **kwargs):
         self.api_calls.append(kwargs)

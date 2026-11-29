@@ -25,9 +25,13 @@ FIELDS = frozenset(("datetime_cn", "symbol", *N.FIELDS))
 
 
 def verify(root, work, code, *, before_sha, after_sha, candidate_sha,
-           reader=None, emit=print):
+           reader=None, allowlist=R.ALLOWED, emit=print):
     """Verify evidence after a successful QMT download, without re-downloading."""
-    root, work = R.validate(root, work, (code,), False, False)
+    # Standalone verifier remains limited to the original nine examples.
+    # A caller that first certifies the exact original ledger membership
+    # may pass a narrower allowlist to verify recovered regular stockdays.
+    root, work = R.validate(root, work, (code,), False, False,
+                            allowlist=allowlist)
     R.require(all(type(s) is str and HEX64.fullmatch(s)
                   for s in (before_sha, after_sha, candidate_sha)),
               "REVERIFY_SHA_ARGUMENT_INVALID")

@@ -102,6 +102,11 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
                     count=-1, dividend_type="none", fill_data=False,
                     data_dir=str(root))
                 bars, shape = N.normalize(loaded, code)
+                if shape not in ("XT_FIELD_BY_STOCK_TIMES", "XT_STOCK_FRAME"):
+                    # Empty/unsupported SDK shapes cannot establish absence
+                    # of actual QMT native minute bars on any target date.
+                    bars = None
+                    shape = "NATIVE_LOCAL_UNSUPPORTED_SDK_RETURN_NOT_CERTIFIED"
             except (ValueError, TypeError, KeyError, OSError, RuntimeError):
                 # A broken SDK response is not evidence that market bars
                 # are missing. Keep the failed-read classification distinct.

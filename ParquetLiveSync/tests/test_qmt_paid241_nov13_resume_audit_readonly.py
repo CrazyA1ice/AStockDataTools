@@ -30,9 +30,20 @@ class ResumeAuditTests(unittest.TestCase):
         for p in (self.market,self.ws,self.dat,self.work,self.work/"candidates"):
             p.mkdir(parents=True,exist_ok=True)
         self.recovered="000002.SZ"
-        self.codes=("000001.SZ","000002.SZ","000006.SZ",
+        # The production checkpoint format is tied to EXACTLY 5,215
+        # entries in the frozen legacy month ledger. Keep the 7 foreground
+        # symbols used by the original synthetic flow, then add unique
+        # synthetic tail symbols: all default/50-row bounded scans still
+        # select the same first three, but receipt validation tests now
+        # exercise the REAL pinned 5,215-entry contract.
+        foreground=("000001.SZ","000002.SZ","000006.SZ",
                     "000007.SZ","000008.SZ","000009.SZ",
                     "600000.SH")
+        synthetic_tail=tuple(f"{num:06d}.SH"
+                             for num in range(600001,605209))
+        self.codes=foreground+synthetic_tail
+        self.assertEqual(len(self.codes),5215)
+        self.assertEqual(len(set(self.codes)),5215)
         self.stock_folder=self.work/"000002_SZ"
         self.stock_folder.mkdir()
         self.candidate=self.work/"candidates"/(

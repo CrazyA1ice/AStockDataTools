@@ -24,6 +24,7 @@ SAFE_ERRORS = frozenset({
     "QMT_NATIVE_READONLY_ANCHORS_INVALID",
     "QMT_NATIVE_READONLY_DATES_INVALID",
     "QMT_NATIVE_READONLY_XTQUANT_UNAVAILABLE",
+    "QMT_NATIVE_READONLY_XTQUANT_IMPORT_FAILED",
     "QMT_NATIVE_READONLY_DUPLICATE_DAT_VARIANTS",
     "QMT_NATIVE_READONLY_DATE_WINDOW_DRIFT",
     "QMT_NATIVE_READONLY_UNPAIRED_TURNOVER",
@@ -86,8 +87,19 @@ def classify(rows, day):
     }
 
 
-def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
-    """One local xtdata read per existing DAT, with before/after SHA guard."""
+def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print,
+        diagnostic=None):
+    """One local xtdata read per existing DAT, with before/after SHA guard.
+
+    diagnostic is an optional caller-owned dict of fixed, non-sensitive phase
+    labels only. It is never persisted to the actual data workspace.
+    """
+    def checkpoint(stage, anchor_index=0):
+        if diagnostic is not None:
+            diagnostic["failed_stage"] = stage
+            diagnostic["anchor_index"] = anchor_index
+
+    checkpoint("INPUT")
     root = Path(root)
     if not root.is_dir() or root.is_symlink():
         raise ValueError("QMT_NATIVE_READONLY_ROOT_INVALID")
@@ -97,17 +109,23 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
     if (not days or len(days) > len(DAYS) or len(set(days)) != len(days)
             or any(day not in DAYS for day in days)):
         raise ValueError("QMT_NATIVE_READONLY_DATES_INVALID")
+    checkpoint("XTQUANT_IMPORT")
     if reader is None:
         try:
             from xtquant import xtdata
             reader = xtdata.get_local_data
         except (ImportError, OSError) as exc:
             raise ValueError("QMT_NATIVE_READONLY_XTQUANT_UNAVAILABLE") from exc
+        except Exception as exc:
+            # Certain vendor SDK versions use a bare Exception for failed
+            # service/DLL initialization. Never expose that raw message.
+            raise ValueError("QMT_NATIVE_READONLY_XTQUANT_IMPORT_FAILED") from exc
     ordered = sorted(days)
     first, last = ordered[0], ordered[-1]
     counts = Counter()
     results = []
-    for code in codes:
+    for anchor_index, code in enumerate(codes, start=1):
+        checkpoint("SOURCE_SELECTION", anchor_index)
         path = source_path(root, code)
         if not path.is_file() or path.is_symlink():
             record = {
@@ -121,9 +139,11 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
             counts[record["status"]] += 1
             emit("QMT_LOCAL_NATIVE_SOURCE=" + json.dumps(record, sort_keys=True))
             continue
+        checkpoint("SOURCE_SHA_BEFORE", anchor_index)
         before = N.fingerprint(path)
         try:
             try:
+                checkpoint("SDK_LOCAL_READ", anchor_index)
                 # The ONLY SDK action is reading the user's existing local
                 # 1m DAT. No get_market_data_ex/download_history_data.
                 loaded = reader(
@@ -133,15 +153,17 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
                     end_time=last.strftime("%Y%m%d") + "235959",
                     count=-1, dividend_type="none", fill_data=False,
                     data_dir=str(root))
+                checkpoint("SDK_RETURN_NORMALIZATION", anchor_index)
                 bars, shape = N.normalize(loaded, code)
                 if shape not in ("XT_FIELD_BY_STOCK_TIMES", "XT_STOCK_FRAME"):
                     # Empty/unsupported SDK shapes cannot establish absence
                     # of actual QMT native minute bars on any target date.
                     bars = None
                     shape = "NATIVE_LOCAL_UNSUPPORTED_SDK_RETURN_NOT_CERTIFIED"
-            except (ValueError, TypeError, KeyError, OSError, RuntimeError):
-                # A broken SDK response is not evidence that market bars
-                # are missing. Keep the failed-read classification distinct.
+            except Exception:
+                # Some QMT SDK implementations raise base Exception rather
+                # than RuntimeError. A failed read is NOT a no-data result.
+                # Never print the raw SDK message or skip DAT mutation check.
                 bars, shape = None, "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED"
             if bars is not None:
                 if any(datetime.fromtimestamp(b["ts"] / 1000, N.CN).date()
@@ -167,9 +189,11 @@ def run(root, *, codes=ANCHORS, days=DAYS, reader=None, emit=print):
                 "production_merge_authorized": False,
             }
         finally:
+            checkpoint("SOURCE_SHA_AFTER", anchor_index)
             after = N.fingerprint(path)
             if after != before:
                 raise ValueError("QMT_NATIVE_READONLY_DAT_CHANGED_DURING_READ")
+        checkpoint("REPORT_OUTPUT", anchor_index)
         results.append(record)
         for item in record["dates"]:
             counts[item["grid_status"]] += 1
@@ -196,8 +220,9 @@ def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--data-dir", required=True, type=Path)
     args = cli.parse_args(argv)
+    diagnostic = {}
     try:
-        run(args.data_dir)
+        run(args.data_dir, diagnostic=diagnostic)
         return 0
     except Exception as exc:
         # Do not print raw exception strings (path/price/symbol leakage).
@@ -205,6 +230,8 @@ def main(argv=None):
             "status": "QMT_NATIVE_LOCAL_SOURCE_REVIEW_REQUIRED",
             "exception_type": type(exc).__name__,
             "failure_code": safe_error(exc),
+            "failed_stage": diagnostic.get("failed_stage", "INPUT"),
+            "anchor_index": diagnostic.get("anchor_index", 0),
             "market_files_written": False,
             "migration_apply_authorized": False,
         }, sort_keys=True))

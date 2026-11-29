@@ -80,7 +80,8 @@ class BatchTests(unittest.TestCase):
 
     def test_08_window_too_long_rejected(self):
         with self.assertRaisesRegex(ValueError, "BULK_WINDOW"):
-            B.requested_window(self.old, date(2026, 11, 27))
+            B.requested_window(self.old, date(2026, 12, 31),
+                               datetime(2027, 1, 1, 9, 0, tzinfo=B.CN))
 
     def test_09_small_window_valid(self):
         self.assertEqual(B.requested_window(date(2026, 11, 9), self.end)[1], self.end)

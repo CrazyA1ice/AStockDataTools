@@ -164,6 +164,29 @@ def load_legacy_days(root, workspace):
     return stocks_by_day, rows, old["sha256"]
 
 
+
+def verify_legacy_snapshot_unchanged(root, workspace, expected_month_sha):
+    """Before reporting, re-pin physical month + nine original daily SHA IDs."""
+    old, ids, target = _load_ledger(root, workspace)
+    _ensure(old["sha256"] == expected_month_sha,
+            "RECONCILE_LEGACY_MONTH_SHA_CHANGED")
+    for day in A.DAYS:
+        key = day.isoformat()
+        source = Path(workspace) / "daily" / (key + ".parquet")
+        receipt = Path(workspace) / "daily" / (key + ".json")
+        _ensure(source.is_file() and not source.is_symlink()
+                and receipt.is_file() and not receipt.is_symlink(),
+                "RECONCILE_LEGACY_DAILY_FILE_MISSING")
+        meta = S._json(receipt)
+        _ensure(meta.get("sha256") == ids[key]
+                and meta.get("date") == key
+                and L.hash_file(source) == ids[key],
+                "RECONCILE_LEGACY_DAILY_SHA_CHANGED")
+    _ensure(L.hash_file(target) == expected_month_sha,
+            "RECONCILE_LEGACY_MONTH_SHA_CHANGED")
+    return True
+
+
 def run(root, workspace, data_dir, *, reader=None, max_stocks=0, progress=print):
     """Full DAT scope (max_stocks=0) required for exact 9-day stock coverage.
 
@@ -219,11 +242,13 @@ def run(root, workspace, data_dir, *, reader=None, max_stocks=0, progress=print)
             "legacy_stockdays_not_yet_exact_native_241": expected_count-exact,
             "stockday_ohlcva_or_daily_official_certified": False,
         }
+    verify_legacy_snapshot_unchanged(root, workspace, month_sha)
     report = {
         "format": FORMAT,
         "status": "LEGACY_STOCKDAY_TO_NATIVE_DAT_CLOCK_ONLY_RECONCILIATION",
         "legacy_240_month_sha256": month_sha,
         "legacy_240_nine_daily_source_sha_verified": True,
+        "legacy_ledger_and_daily_snapshots_stable_after_native_scan": True,
         "legacy_240_nine_day_rows": old_rows,
         "legacy_240_stock_days": total_legacy,
         "native_dat_files_checked": census["stock_count_checked"],

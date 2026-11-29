@@ -1,5 +1,5 @@
 # Safe pinned-plan continuous QMT 1m/1d A-share catch-up.
-# 'plan' (default): 105 synthetic tests + immutable read-only SHA/coverage.
+# 'plan' (default): 108 synthetic tests + immutable read-only SHA/coverage.
 # 'run': explicit cache download for up to MaxBatches new batches (20 stocks each).
 # 'recover': cache-only resume for already attempted, never re-download.
 # Stops on any failed batch, leaving immutable attempt receipts for review.
@@ -26,7 +26,7 @@ foreach ($file in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calib
   & $py -u -B (Join-Path (Join-Path $dir 'tests') $file)
   if ($LASTEXITCODE -ne 0) { throw ('OFFLINE_TEST_FAILED_NO_DOWNLOAD=' + $file) }
 }
-Write-Host 'QMT_BACKTEST_105_SYNTHETIC_TESTS_PASS'
+Write-Host 'QMT_BACKTEST_108_SYNTHETIC_TESTS_PASS'
 $common = @('--root',$MarketRoot,'--work',$work,'--start',$StartDate,'--end',$EndDate,'--expected-plan-sha256',$PinnedPlanSHA256,'--use-pinned-plan')
 $lines = @(& $py -u -B $engine @common --action status)
 $ex = $LASTEXITCODE
@@ -43,7 +43,7 @@ if ($null -eq $progress.next_unfinished_batch_index) {
 }
 if ($StartBatch -eq -1) { $StartBatch = [int]$progress.next_unfinished_batch_index }
 if ($StartBatch -ge [int]$progress.total_batches) { throw 'START_BATCH_OUT_OF_PINNED_RANGE' }
-$argument = @($common + @('--action',$Mode,'--start-batch',"$StartBatch",'--max-batches',"$MaxBatches"))
+$argument = $common + @('--action',$Mode,'--start-batch',"$StartBatch",'--max-batches',"$MaxBatches")
 if ($Mode -eq 'run') { $argument += @('--download','--allow-qmt-cache-mutation') }
 Write-Host ('QMT_PINNED_BATCH_EXECUTION_MODE='+$Mode+' START='+$StartBatch+' MAX='+$MaxBatches+' PLAN_SHA256='+$PinnedPlanSHA256)
 $script:finished = $null

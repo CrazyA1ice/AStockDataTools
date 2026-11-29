@@ -25,7 +25,7 @@ foreach ($test in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calib
     & $python -B $file
     if ($LASTEXITCODE -ne 0) { throw ('BULK_OFFLINE_TEST_FAILED_NO_DOWNLOAD=' + $test) }
 }
-Write-Host 'QMT_BACKTEST_93_SYNTHETIC_TESTS_PASS'
+Write-Host 'QMT_BACKTEST_94_SYNTHETIC_TESTS_PASS'
 & $python -B $overlay --root $MarketRoot --work $private --action seal
 if ($LASTEXITCODE -ne 0) { throw 'REAL_ANCHOR_SEAL_FAILED_NO_DOWNLOAD' }
 Write-Host 'QMT_BACKTEST_REAL_ANCHOR_SEALED'

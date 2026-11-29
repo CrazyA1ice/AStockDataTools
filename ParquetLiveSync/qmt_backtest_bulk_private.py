@@ -371,7 +371,8 @@ def run(root, work, start, end, codes, *, action="plan",
     codes = stock_list(codes)
     check_work(work)
     require(action in ("plan", "overlap", "stage"), "BULK_ACTION_INVALID")
-    require(not download or (action == "stage" and allow_cache_mutation),
+    require(not download or (action in ("stage", "overlap")
+                             and allow_cache_mutation),
             "BULK_DOWNLOAD_TWO_FLAGS_REQUIRED")
     require(not allow_cache_mutation or download,
             "BULK_CACHE_FLAG_WITHOUT_DOWNLOAD")
@@ -391,10 +392,49 @@ def run(root, work, start, end, codes, *, action="plan",
         from minute_paid_calibration import source_day_rows
         from qmt_1m_pipeline import overlap_calibrate
         anchor_day = date(2026, 9, 30)
+        if download:
+            # The user authorized a SINGLE anchor-day refill, never a
+            # historical bulk catch-up. A prior attempt intent is a hard
+            # re-entry block even if download_history_data2 raised halfway.
+            require(1 <= len(codes) <= len(ANCHORS)
+                    and set(codes).issubset(ANCHORS),
+                    "BULK_CALIBRATION_SYMBOL_NOT_ALLOWED")
+            paid = plan_purchased(root)
+            require(paid["paid_source_sha256"] ==
+                    "f2ce503fa3b779f8f1364551b675f56c85c7693818258fb8262a6a5f164b6a53",
+                    "BULK_PAID_SEPTEMBER_SOURCE_SHA_CHANGED")
+            check_work(work)
+            folder = Path(work) / "calibration"
+            require(not folder.is_symlink(), "BULK_CALIBRATION_FOLDER_LINKED")
+            folder.mkdir(parents=True, exist_ok=True)
+            identity = hashlib.sha256(canonical(sorted(codes))).hexdigest()[:16]
+            intent = folder / ("qmt-20260930-1m-download-" + identity + ".json")
+            _write_once(intent, canonical({
+                "format": FORMAT,
+                "status": "ONE_TIME_QMT_20260930_DOWNLOAD_ATTEMPT_NOT_SUCCESS_RECEIPT",
+                "anchor_date": "2026-09-30",
+                "period": "1m",
+                "stock_list": codes,
+                "paid_reference_sha256": paid["paid_source_sha256"],
+                "QMT_cache_mutation_explicitly_authorized": True,
+                "purchased_parquet_written": False,
+                "rerun_requires_manual_review": True,
+            }))
+            require(hasattr(xtdata, "download_history_data2"),
+                    "BULK_QMT_BATCH_DOWNLOAD_API_MISSING")
+            emit("QMT_BACKTEST_OVERLAP_DOWNLOAD_ATTEMPT=" + json.dumps({
+                "date": "2026-09-30", "period": "1m",
+                "stocks": codes, "intent": str(intent),
+                "cache_mutation_authorized": True,
+                "purchased_parquet_written": False,
+            }, sort_keys=True))
+            xtdata.download_history_data2(
+                codes, period="1m", start_time="20260930", end_time="20260930",
+                callback=None, incrementally=False)
         raw = read_qmt(xtdata, codes, "1m", anchor_day, anchor_day)
         proof = {}
         for code in codes:
-            evidence = {"QMT_history_download_called": False,
+            evidence = {"QMT_history_download_called": bool(download),
                         "purchased_241_append_authorized": False}
             try:
                 frame = raw.get(code)
@@ -424,8 +464,11 @@ def run(root, work, start, end, codes, *, action="plan",
                 evidence["status"] = "REVIEW_REQUIRED"
                 evidence["reason"] = type(exc).__name__ + ": " + str(exc)[:180]
             proof[code] = evidence
-        result = {"status": "BULK_OVERLAP_READONLY", "proof": proof,
-                  "QMT_history_download_called": False,
+        result = {"status": ("BULK_OVERLAP_AFTER_ONE_TIME_CACHE_DOWNLOAD"
+                             if download else "BULK_OVERLAP_READONLY"),
+                  "proof": proof,
+                  "QMT_history_download_called": bool(download),
+                  "QMT_cache_may_have_been_modified": bool(download),
                   "purchased_241_append_authorized": False,
                   "market_files_written": False}
         emit("QMT_BACKTEST_OVERLAP=" + json.dumps(result, sort_keys=True))

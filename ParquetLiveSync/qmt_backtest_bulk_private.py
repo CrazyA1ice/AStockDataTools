@@ -109,11 +109,10 @@ def parse_calendar(raw, start, end):
             "BULK_QMT_CALENDAR_INVALID")
     result = set()
     for value in raw:
-        if type(value) is str and re.fullmatch(r"\d{8}", value):
-            day = date.fromisoformat(value[:4] + "-" + value[4:6] + "-" + value[6:])
-        elif type(value) is int and 20000101 <= value <= 20991231:
-            value = str(value)
-            day = date.fromisoformat(value[:4] + "-" + value[4:6] + "-" + value[6:])
+        value_str = str(value).strip()
+        if re.fullmatch(r"\d{8}", value_str):
+            day = date.fromisoformat(value_str[:4] + "-" + value_str[4:6]
+                                     + "-" + value_str[6:])
         else:
             day = parse_time(value).date()
         require(start <= day <= end and day.weekday() < 5,
@@ -159,15 +158,27 @@ def eligible_minute_days(rows, calendar):
     return complete, rejected
 
 
-def normalize_daily(frame, code, calendar):
+def parse_daily_date(value):
+    """QMT 1d may index by YYYYMMDD, ISO day, datetime or Unix milliseconds."""
     from qmt_1m_probe import parse_time
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    label = str(value).strip()
+    if re.fullmatch(r"\d{8}", label):
+        return date.fromisoformat(label[:4] + "-" + label[4:6] + "-" + label[6:])
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", label):
+        return date.fromisoformat(label)
+    return parse_time(value).date()
+
+
+def normalize_daily(frame, code, calendar):
     calendar = set(calendar)
     accepted, rejected, seen = {}, {}, set()
     if frame is None or not hasattr(frame, "iterrows"):
         return {}, {d.isoformat(): "NO_DAILY_DATA" for d in calendar}
     require(set(FIELDS).issubset(set(frame.columns)), "BULK_QMT_DAY_FIELDS_MISSING")
     for index, item in frame.iterrows():
-        day = parse_time(item["time"] if "time" in frame.columns else index).date()
+        day = parse_daily_date(item["time"] if "time" in frame.columns else index)
         require(day in calendar, "BULK_QMT_DAY_OUTSIDE_CALENDAR")
         require(day not in seen, "BULK_QMT_DAY_DUPLICATE")
         seen.add(day)
@@ -308,7 +319,7 @@ def plan_purchased(root):
 
 def read_qmt(xtdata, codes, period, start, end):
     data = xtdata.get_market_data_ex(
-        field_list=list(FIELDS) + ["time"], stock_list=codes, period=period,
+        field_list=list(FIELDS), stock_list=codes, period=period,
         start_time=start.strftime("%Y%m%d"), end_time=end.strftime("%Y%m%d"),
         count=-1, dividend_type="none", fill_data=False)
     require(type(data) is dict, "BULK_QMT_RETURN_SHAPE_INVALID")

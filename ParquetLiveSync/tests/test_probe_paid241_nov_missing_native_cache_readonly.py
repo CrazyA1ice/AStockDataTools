@@ -1,0 +1,177 @@
+"""Read-only QMT Nov13..25 cache gate: strictly synthetic DAT+SDK fixtures."""
+from __future__ import annotations
+
+from datetime import date, datetime
+from pathlib import Path
+import json
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parents[1]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import probe_paid241_nov_missing_native_cache_readonly as M
+import qmt_local_dat_241_native_readonly as N
+import qmt_1m_pipeline as P
+
+
+class StockFrame:
+    def __init__(self, rows):
+        self.rows = rows
+        self.columns = list(N.FIELDS) + ["time"]
+
+    def iterrows(self):
+        for index, row in enumerate(self.rows):
+            yield index, {"time": row["ts"],
+                          **{field: row[field] for field in N.FIELDS}}
+
+
+def raw(day, *, include_open=True):
+    bars = []
+    for hour, minute in sorted(P.GRID):
+        if not include_open and (hour, minute) == (9, 30):
+            continue
+        time = datetime(day.year, day.month, day.day, hour, minute,
+                        tzinfo=N.CN)
+        bars.append({
+            "ts": int(time.timestamp() * 1000),
+            "open": 10., "high": 10.2, "low": 9.8, "close": 10.,
+            "volume": 2., "amount": 200.,
+        })
+    return bars
+
+
+class NineDayNativeLocalTests(unittest.TestCase):
+    def setUp(self):
+        f = tempfile.TemporaryDirectory()
+        self.addCleanup(f.cleanup)
+        self.root = Path(f.name)
+        self.day = M.DAYS[0]
+        self.code = "600000.SH"
+        self.source = N.path_for(self.root, self.code)
+        self.source.parent.mkdir(parents=True)
+        self.source.write_bytes(b"untouched test fixture original DAT")
+        self.captured = []
+
+    def read(self, bars):
+        def fetch(**kw):
+            self.assertEqual(kw["stock_list"], [self.code])
+            self.assertEqual(kw["period"], "1m")
+            self.assertEqual(kw["data_dir"], str(self.root))
+            self.assertEqual(kw["start_time"], "20261113000000")
+            self.assertEqual(kw["end_time"], "20261113235959")
+            self.assertEqual(kw["field_list"], list(N.FIELDS) + ["time"])
+            self.assertEqual(kw["count"], -1)
+            self.assertEqual(kw["dividend_type"], "none")
+            self.assertFalse(kw["fill_data"])
+            return {self.code: StockFrame(bars)}
+        return fetch
+
+    def execute(self, bars, *, days=None, reader=None):
+        return M.run(self.root, codes=(self.code,),
+                     days=days or (self.day,),
+                     reader=reader or self.read(bars),
+                     emit=self.captured.append)
+
+    def test_01_exact_241_separate_open_is_candidate_grid_only(self):
+        output = self.execute(raw(self.day))
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["full_241_grid_date_count"], 1)
+        self.assertEqual(item["dates"][0]["grid_status"],
+                         "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED")
+        self.assertTrue(item["dates"][0]["separate_0930"])
+        self.assertFalse(item["dates"][0]["date_market_241_admission_certified"])
+        self.assertFalse(output["migration_apply_authorized"])
+        self.assertEqual(self.source.read_bytes(),
+                         b"untouched test fixture original DAT")
+
+    def test_02_old_240_missing_0930_remains_uncertified(self):
+        self.execute(raw(self.day, include_open=False))
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["dates"][0]["bars"], 240)
+        self.assertEqual(item["dates"][0]["grid_status"],
+                         "NATIVE_LOCAL_240_NO_SEPARATE_0930")
+        self.assertFalse(item["dates"][0]["separate_0930"])
+
+    def test_03_239_partial_grid_not_certified(self):
+        self.execute(raw(self.day)[2:])
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["dates"][0]["grid_status"],
+                         "NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED")
+
+    def test_04_empty_day_is_not_241(self):
+        self.execute([])
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["dates"][0]["grid_status"],
+                         "NATIVE_LOCAL_NO_ROWS_FOR_DATE")
+
+    def test_05_sdk_error_not_equivalent_to_missing_bars(self):
+        self.execute([], reader=lambda **_: (_ for _ in ()).throw(
+            RuntimeError("private C:/secrets")))
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["status"],
+                         "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED")
+        self.assertEqual(item["dates"], [])
+        self.assertNotIn("secrets", self.captured[0])
+
+    def test_06_original_dat_mutation_between_sha_checks_fails(self):
+        def malicious(**kwargs):
+            self.source.write_bytes(b"changed DAT")
+            return {self.code: StockFrame(raw(self.day))}
+        with self.assertRaisesRegex(ValueError, "DAT_CHANGED_DURING_READ"):
+            self.execute([], reader=malicious)
+
+    def test_07_absent_dat_never_invokes_sdk(self):
+        self.source.unlink()
+        result = self.execute([], reader=lambda **_: self.fail("sdk invoked"))
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["status"], "NATIVE_LOCAL_DAT_MISSING_NOT_CERTIFIED")
+        self.assertEqual(result["stocks_probed"], 1)
+
+    def test_08_only_verified_missing_november_dates_are_allowed(self):
+        with self.assertRaisesRegex(ValueError, "DATES_INVALID"):
+            M.run(self.root, codes=(self.code,), days=(date(2026, 11, 12),),
+                  reader=self.read([]), emit=lambda _: None)
+
+    def test_09_traded_open_with_unpaired_amount_is_rejected(self):
+        bars = raw(self.day)
+        bars[0]["amount"] = 0.
+        with self.assertRaisesRegex(ValueError, "UNPAIRED_TURNOVER"):
+            self.execute(bars)
+
+    def test_10_bad_ohlc_or_duplicate_source_is_not_241_coverage(self):
+        bars = raw(self.day)
+        bars[0]["high"] = 1.
+        self.execute(bars)
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["status"],
+                         "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED")
+        self.assertEqual(item["dates"], [])
+
+    def test_11_241_date_count_is_strict_on_all_nine_days(self):
+        with patch.object(M, "classify", wraps=M.classify) as classifier:
+            dates = (M.DAYS[0], M.DAYS[1])
+            observations = raw(dates[0]) + raw(dates[1], include_open=False)
+            output = M.run(self.root, codes=(self.code,), days=dates,
+                           reader=lambda **kw: {self.code: StockFrame(observations)},
+                           emit=self.captured.append)
+        self.assertEqual(classifier.call_count, 2)
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["full_241_grid_date_count"], 1)
+        self.assertEqual([r["bars"] for r in item["dates"]], [241, 240])
+        self.assertFalse(output["migration_apply_authorized"])
+
+    def test_12_source_symlink_is_never_read(self):
+        with patch.object(Path, "is_symlink", autospec=True,
+                          side_effect=lambda target: target == self.source):
+            result = self.execute([], reader=lambda **kw: self.fail("sdk read"))
+        item = json.loads(self.captured[0].split("=", 1)[1])
+        self.assertEqual(item["status"], "NATIVE_LOCAL_DAT_MISSING_NOT_CERTIFIED")
+        self.assertFalse(result["migration_apply_authorized"])
+
+
+if __name__ == "__main__":
+    unittest.main()

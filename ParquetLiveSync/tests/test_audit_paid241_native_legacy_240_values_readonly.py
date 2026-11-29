@@ -224,7 +224,32 @@ class ReadonlyValuePilotTests(unittest.TestCase):
         self.assertFalse(result["migration_apply_authorized"])
         self.assertFalse(result["official_day_source_verified"])
         self.assertEqual(self.month.read_bytes(),original)
-        self.assertNotIn('"open":',records[0])
+        prefix, payload = records[0].split("=", 1)
+        self.assertEqual(prefix, "QMT_PAID241_NOV_NATIVE_LEGACY_VALUES_DIAGNOSTIC")
+        published = json.loads(payload)
+        self.assertEqual(published, result)
+        # Only safe STATUS/count data may be exported; the literal field
+        # name "open" is an expected counter key, not a leaked price.
+        allowed = {
+            "status", "fold_kind", "legacy_240_bar_count",
+            "native_241_bar_count", "per_field_mismatched_minute_bars",
+            "independent_official_day_verified",
+            "purchased_price_or_amount_scaling_verified",
+        }
+        self.assertEqual(set(published["per_date"]),
+                         {d.isoformat() for d in M.DAYS})
+        for stocks in published["per_date"].values():
+            self.assertEqual(set(stocks), set(M.ANCHORS))
+            for details in stocks.values():
+                self.assertEqual(set(details), allowed)
+                counts = details["per_field_mismatched_minute_bars"]
+                self.assertEqual(set(counts), set(N.FIELDS))
+                self.assertTrue(all(type(n) is int and n == 0
+                                    for n in counts.values()))
+                self.assertEqual(details["legacy_240_bar_count"], 240)
+                self.assertEqual(details["native_241_bar_count"], 241)
+                self.assertFalse(details["independent_official_day_verified"])
+                self.assertFalse(details["purchased_price_or_amount_scaling_verified"])
 
     def test_14_cli_failure_sanitizes_vendor_path(self):
         stream=StringIO()

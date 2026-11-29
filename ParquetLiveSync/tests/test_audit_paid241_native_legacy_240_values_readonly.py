@@ -251,6 +251,15 @@ class ReadonlyValuePilotTests(unittest.TestCase):
                 self.assertEqual(scale["status"],
                                  "HIGH_FIT_WHITELISTED_RATIO_DIAGNOSTIC_ONLY")
                 self.assertEqual(scale["candidate_factor"], 1.)
+                self.assertEqual(set(scale), {
+                    "status", "direction", "positive_pairs",
+                    "unpaired_zero_minute_count",
+                    "ratio_hypothesis_not_source_certification",
+                    "candidate_factor", "best_fit_count", "runner_up_fit_count",
+                    "scaled_mismatched_240_minute_count",
+                })
+                self.assertEqual(scale["direction"],
+                    "legacy_240_volume_equals_folded_native_volume_times_factor")
                 self.assertTrue(scale["ratio_hypothesis_not_source_certification"])
                 self.assertEqual(scale["scaled_mismatched_240_minute_count"], 0)
                 self.assertEqual(details["legacy_240_bar_count"], 240)
@@ -324,8 +333,6 @@ class ReadonlyValuePilotTests(unittest.TestCase):
     def test_19_insufficient_sample_cannot_infer_volume_factor(self):
         original = native(self.day)
         old, _ = old_from_native(original)
-        for left, right in zip(original[1:], old):
-            pass
         for i in range(190):
             old[i]["volume"] = 0.
         found = M.diagnose_volume_factor(

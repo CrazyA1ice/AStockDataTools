@@ -103,12 +103,13 @@ class QMTNov13RefetchTests(unittest.TestCase):
         return self.dat / market / "60" / (number + ".DAT")
 
     def run_checked(self, *, download=False, allow_cache_mutation=False,
-               sdk=None, codes=(A.ANCHORS[0],)):
+               sdk=None, codes=(A.ANCHORS[0],), expected_source_shas=None):
         output = []
         result = M.run(self.dat, self.work, tuple(codes),
                        download=download,
                        allow_cache_mutation=allow_cache_mutation,
-                       xtdata=sdk, emit=output.append)
+                       xtdata=sdk, emit=output.append,
+                       expected_source_shas=expected_source_shas)
         self.assertTrue(output[-1].startswith("QMT_NOV13_API_REFETCH_SUMMARY="))
         self.assertEqual(json.loads(output[-1].split("=",1)[1]),result)
         self.assertFalse(result["legacy_month_replacement_authorized"])
@@ -317,6 +318,28 @@ class QMTNov13RefetchTests(unittest.TestCase):
             self.run_checked(download=True, allow_cache_mutation=True,
                              sdk=again,codes=tuple(M.SPECIAL[:3]))
         self.assertEqual(again.download_calls, [])
+
+
+    def test_21_source_sha_changed_after_ledger_plan_blocks_all_download(self):
+        code=A.ANCHORS[0]
+        sdk=FakeSDK(self)
+        with self.assertRaisesRegex(ValueError,
+                                     "REFETCH_DAT_CHANGED_SINCE_LEDGER_PLAN"):
+            M.run(self.dat,self.work,(code,),
+                  download=True,allow_cache_mutation=True,
+                  expected_source_shas={code:"f"*64},xtdata=sdk)
+        self.assertEqual(sdk.download_calls,[])
+        self.assertFalse(self.work.exists())
+
+    def test_22_pinned_source_SHA_passes_to_original_core_backup(self):
+        code=A.ANCHORS[0]
+        before=N.fingerprint(self.dat_file(code))["sha256"]
+        sdk=FakeSDK(self)
+        result=self.run_checked(download=True,allow_cache_mutation=True,
+                                sdk=sdk,codes=(code,),
+                                expected_source_shas={code:before})
+        self.assertEqual(result["codes_with_exact_241_post_refetch"],1)
+        self.assertEqual(sdk.download_calls,[code])
 
 
 if __name__=="__main__":

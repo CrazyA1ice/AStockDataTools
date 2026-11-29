@@ -51,7 +51,8 @@ $report = $receipts[0].Substring('QMT_BACKTEST_OVERLAY='.Length) | ConvertFrom-J
 $qualified = @($report.results | Where-Object { $_.status -eq 'CALIBRATED_PRIVATE_SHARD' -or $_.status -eq 'REUSED_CALIBRATED' })
 if ($qualified.Count -lt 1) { throw 'NO_QUALIFIED_CALIBRATED_1MIN_STOCK_USE_READONLY_COVERAGE_REVIEW' }
 $stock = [string]$qualified[0].stock
-$queryLines = @(& $python -B $overlay @arg --action query --stocks $stock)
+$queryArg = @('--root',$MarketRoot,'--work',$private,'--start',$StartDate,'--end',$EndDate,'--stocks',$stock)
+$queryLines = @(& $python -B $overlay @queryArg --action query)
 if ($LASTEXITCODE -ne 0) { $queryLines; throw 'BACKTEST_OVERLAY_QUERY_FAILED' }
 $queryLines | ForEach-Object { Write-Host $_ }
 $queryReceipts = @($queryLines | Where-Object { $_ -like 'QMT_BACKTEST_OVERLAY=*' })

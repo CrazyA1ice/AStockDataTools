@@ -79,7 +79,10 @@ class LegacyStockDayTests(unittest.TestCase):
         self.ledger_ids[daystr] = "DAILY:" + daystr + ":" + sha
         return physical, receipt, sha
 
-    def fake_state(self, **kwargs):
+    def fake_state(self, root, *, workspace):
+        """Match S.state_for(root, *, workspace=...) exactly in the fixture."""
+        self.assertEqual(Path(root), self.home)
+        self.assertEqual(Path(workspace), self.ws)
         return {"periods": {"1min": {M.MONTH: self.old}}}
 
     def load(self):

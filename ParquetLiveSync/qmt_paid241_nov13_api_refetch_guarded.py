@@ -17,6 +17,7 @@ import argparse
 from datetime import date, datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -135,7 +136,7 @@ def _explicit_local_clock(root, code, sdk):
     rows, shape = N.normalize(data, code)
     require(shape in ("XT_FIELD_BY_STOCK_TIMES", "XT_STOCK_FRAME"),
             "REFETCH_LOCAL_AFTER_SDK_UNSUPPORTED")
-    return A.classify(rows, DAY)
+    return A.classify(rows, DAY), rows
 
 
 def api_response_to_rows(result, code):
@@ -182,7 +183,7 @@ def run(root, work, codes=A.ANCHORS, *, download=False,
         # attempt. Never silently overwrite an existing backup/pre-image.
         require(N.fingerprint(source) == original,
                 "REFETCH_SOURCE_CHANGED_BEFORE_API")
-        before_grid = _explicit_local_clock(root, code, xtdata)
+        before_grid, _before_rows = _explicit_local_clock(root, code, xtdata)
         require(N.fingerprint(source) == original,
                 "REFETCH_SOURCE_CHANGED_BEFORE_API")
         if before_grid["grid_status"] == "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED":
@@ -218,7 +219,7 @@ def run(root, work, codes=A.ANCHORS, *, download=False,
         # The API could return 241 bars from some cache independent from
         # our explicitly inspected DAT directory. Treat this as provisional,
         # not as proof that the physical local DAT is now 241.
-        local_grid = _explicit_local_clock(root, code, xtdata)
+        local_grid, physical_rows = _explicit_local_clock(root, code, xtdata)
         require(N.fingerprint(source) == after,
                 "REFETCH_SOURCE_CHANGED_DURING_POST_READ")
         require(original != after
@@ -230,9 +231,28 @@ def run(root, work, codes=A.ANCHORS, *, download=False,
                  and local_grid["grid_status"] ==
                  "NATIVE_LOCAL_EXACT_241_DATE_GRID_UNCALIBRATED")
         candidate = None
+        two_api_values_consistent = False
         if exact:
-            # Original API rows only, no interpolation, and not a main DB.
-            candidate = Q.write_private(work / "candidates", code, rows, DAY, DAY)
+            # Two independently requested SDK return paths must agree on
+            # every original 241 bar and all six raw values. Two QMT
+            # endpoints do NOT count as independent vendor evidence.
+            api_rows = [{
+                "ts": int(datetime.fromisoformat(row["datetime_cn"]).timestamp()*1000),
+                **{field: float(row[field]) for field in N.FIELDS}}
+                for row in rows]
+            two_api_values_consistent = (
+                len(api_rows) == len(physical_rows) == 241
+                and all(
+                    a["ts"] == b["ts"] and all(
+                        math.isclose(float(a[field]), float(b[field]),
+                                     rel_tol=1e-8,
+                                     abs_tol=0.001 if field == "amount" else 1e-6)
+                        for field in N.FIELDS)
+                    for a, b in zip(api_rows, physical_rows))
+            )
+            if two_api_values_consistent:
+                # Original API rows only, no interpolation and no main DB.
+                candidate = Q.write_private(work / "candidates", code, rows, DAY, DAY)
         outcomes.append({
             "stock": code, "date": DAY.isoformat(),
             "before_dat_sha256": original["sha256"],
@@ -245,6 +265,7 @@ def run(root, work, codes=A.ANCHORS, *, download=False,
             "api_grid_status": grid["grid_status"],
             "post_download_explicit_dat_bars": local_grid["bars"],
             "post_download_explicit_dat_grid_status": local_grid["grid_status"],
+            "two_qmt_api_paths_all_241_values_consistent": two_api_values_consistent,
             "candidate_private_sha256": candidate["sha256"] if candidate else None,
             "candidate_is_private_and_uncertified": True,
             "official_day_ohlcva_verified": False,

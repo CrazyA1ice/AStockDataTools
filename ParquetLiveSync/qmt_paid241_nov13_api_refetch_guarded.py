@@ -166,11 +166,22 @@ def api_response_to_rows(result, code):
 
 
 def run(root, work, codes=A.ANCHORS, *, download=False,
-        allow_cache_mutation=False, allowlist=ALLOWED, xtdata=None, emit=print):
+        allow_cache_mutation=False, allowlist=ALLOWED,
+        expected_source_shas=None, xtdata=None, emit=print):
     """Only 2026-11-13; re-download changes QMT cache, NOT market storage."""
     root, work = validate(root, work, codes, download, allow_cache_mutation,
                           allowlist=allowlist)
     baseline = preflight(root, codes)
+    if expected_source_shas is not None:
+        require(type(expected_source_shas) is dict
+                and set(expected_source_shas) == set(codes)
+                and all(type(value) is str and len(value) == 64
+                        and all(ch in "0123456789abcdef" for ch in value)
+                        for value in expected_source_shas.values()),
+                "REFETCH_EXPECTED_SOURCE_SHAS_INVALID")
+        require(all(baseline[code]["fingerprint"]["sha256"] ==
+                    expected_source_shas[code] for code in codes),
+                "REFETCH_DAT_CHANGED_SINCE_LEDGER_PLAN")
     if not download:
         summary = {"format": FORMAT, "status": "REFETCH_PREFLIGHT_ONLY",
                    "codes": list(codes), "date": DAY.isoformat(),
@@ -340,6 +351,8 @@ def main(argv=None):
             "REFETCH_LOCAL_AFTER_SDK_UNSUPPORTED",
             "REFETCH_SOURCE_CHANGED_DURING_POST_READ",
             "REFETCH_GRID_CHANGED_WITHOUT_DAT_PROVENANCE",
+            "REFETCH_EXPECTED_SOURCE_SHAS_INVALID",
+            "REFETCH_DAT_CHANGED_SINCE_LEDGER_PLAN",
         }
         value = str(exc)
         print(json.dumps({

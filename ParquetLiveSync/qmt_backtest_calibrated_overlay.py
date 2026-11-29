@@ -119,6 +119,21 @@ def load_cal(root, work):
                   {"SZ", "STAR", "SH_OTHER"}
               and doc.get("bj_not_calibrated") is True,
               "OVERLAY_SEALED_CALIBRATION_INVALID")
+    expected = {"SZ": "000001.SZ", "STAR": "688001.SH",
+                "SH_OTHER": "600000.SH"}
+    for group, anchor in expected.items():
+        entry = doc["categories"][group]
+        gate = entry.get("gate", {})
+        B.require(entry.get("anchor_code") == anchor
+                  and entry.get("native_241_full") is True
+                  and entry.get("paid_reference_sha256") == PAID_SHA
+                  and gate.get("category") == group
+                  and gate.get("offset_ms") == 0
+                  and gate.get("volume", {}).get("factor") == 100.0
+                  and gate.get("amount", {}).get("factor") == 1.0
+                  and gate.get("overlap_pairs", 0) >= 200
+                  and gate.get("price_fit", 0) >= .91,
+                  "OVERLAY_SEALED_ANCHOR_GATE_INVALID")
     B.require(B.plan_purchased(root)["paid_source_sha256"] == PAID_SHA,
               "OVERLAY_PAID_REFERENCE_SHA_CHANGED")
     return doc, B.sha_file(path)
@@ -192,7 +207,10 @@ def build(root, work, start, end, codes):
             source_table = pq.read_table(source)
             grouped = _validate_paid_minute(source_table, code)
             B.require(sorted(str(d) for d in grouped) ==
-                      rec["coverage"]["accepted_days"],
+                      rec["coverage"]["accepted_days"]
+                      and all(start <= d <= end for d in grouped)
+                      and all(str(d) in rec["coverage"]["calendar_days"]
+                              for d in grouped),
                       "OVERLAY_SOURCE_COVERAGE_MISMATCH")
             # QMT native OHLC untouched. 09:30 is an independent real bar.
             # Only volume and amount are scaled by a measured category gate.

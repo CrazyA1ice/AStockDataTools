@@ -214,6 +214,7 @@ def run(root, workspace, data_dir, *, reader=None, max_stocks=0, progress=print)
     for day, expected in sorted(legacy.items()):
         counters = Counter()
         suffix169 = 0
+        unusual_1113 = []
         for symbol in expected:
             code = symbol[2:] + "." + symbol[:2]
             state = observations.get(code)
@@ -223,11 +224,27 @@ def run(root, workspace, data_dir, *, reader=None, max_stocks=0, progress=print)
             else:
                 label, row = state[day]
                 counters[label] += 1
-                if (day == "2026-11-13" and row is not None
-                        and row["bars"] == 169
-                        and row["observed_grid_is_strict_suffix"]
-                        and row["missing_official_grid_bars"] == 72):
-                    suffix169 += 1
+                if day == "2026-11-13" and row is not None:
+                    if (row["bars"] == 169
+                            and row["observed_grid_is_strict_suffix"]
+                            and row["missing_official_grid_bars"] == 72):
+                        suffix169 += 1
+                    elif (label == "NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED"
+                          and len(unusual_1113) < 12):
+                        # Clock-only witness for the six non-suffix sources;
+                        # never print their OHLCVA, and never infer a 09:30.
+                        unusual_1113.append({
+                            "stock": code, "bars": row.get("bars"),
+                            "first_minute_label": row.get("first_minute_label"),
+                            "last_minute_label": row.get("last_minute_label"),
+                            "missing_official_grid_bars":
+                                row.get("missing_official_grid_bars"),
+                            "missing_official_grid_intervals":
+                                row.get("missing_official_grid_intervals", []),
+                            "offgrid_bars": row.get("offgrid_bars"),
+                            "observed_grid_is_strict_suffix":
+                                row.get("observed_grid_is_strict_suffix"),
+                        })
         expected_count = len(expected)
         _ensure(sum(counters.values()) == expected_count,
                 "RECONCILE_STOCKDAY_COUNT_DRIFT")
@@ -239,6 +256,11 @@ def run(root, workspace, data_dir, *, reader=None, max_stocks=0, progress=print)
             "native_dat_grid_status_of_legacy_stocks": dict(sorted(counters.items())),
             "legacy_stockdays_with_exact_241_native_clock_only": exact,
             "legacy_stockdays_with_169_strict_suffix": suffix169,
+            "legacy_nov13_non_suffix_partial_count":
+                (counters["NATIVE_LOCAL_PARTIAL_OR_OFFGRID_NOT_CERTIFIED"]
+                 - suffix169 if day == "2026-11-13" else 0),
+            "legacy_nov13_non_suffix_partial_examples":
+                sorted(unusual_1113, key=lambda item: item["stock"]),
             "legacy_stockdays_not_yet_exact_native_241": expected_count-exact,
             "stockday_ohlcva_or_daily_official_certified": False,
         }

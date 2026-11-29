@@ -105,23 +105,29 @@ def inspect_stock(root, code, path, reader):
     days = []
     try:
         try:
-            loaded = reader(field_list=list(N.FIELDS) + ["time"],
-                            stock_list=[code], period="1m",
-                            start_time="20261113000000",
-                            end_time="20261125235959",
-                            count=-1, dividend_type="none", fill_data=False,
-                            data_dir=str(root))
-            rows, mode = N.normalize(loaded, code)
+            try:
+                loaded = reader(field_list=list(N.FIELDS) + ["time"],
+                                stock_list=[code], period="1m",
+                                start_time="20261113000000",
+                                end_time="20261125235959",
+                                count=-1, dividend_type="none", fill_data=False,
+                                data_dir=str(root))
+                rows, mode = N.normalize(loaded, code)
+            except Exception:
+                # Ordinary/bare Exceptions are used by some vendor bindings.
+                # An SDK failure is distinct from a proven no-rows date.
+                rows, mode = None, "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED"
             if mode in ("XT_FIELD_BY_STOCK_TIMES", "XT_STOCK_FRAME"):
+                # Strict date/window, minute clock and turnover validations
+                # are OUR checks, not vendor errors. They must fail closed.
                 days = _clock_sample(rows)
                 source_status = "LOCAL_CLOCK_CENSUS_FINISHED_NOT_ADMITTED"
+            elif mode == "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED":
+                source_status = mode
             else:
                 source_status = "NATIVE_LOCAL_UNSUPPORTED_SDK_SHAPE"
         except Exception:
-            # Ordinary and bare Exception are used by different vendor
-            # bindings. Untrusted exception text may contain local paths.
-            source_status = "NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED"
-            days = []
+            raise
     finally:
         after = N.fingerprint(path)
         if before != after:
@@ -152,7 +158,9 @@ def run(root, *, max_stocks=30, reader=None, progress=print, detail_limit=12):
     by_date = {day.isoformat(): Counter() for day in A.DAYS}
     by_stock = Counter()
     sample_details = []
-    for i, code in enumerate(chosen, 1):
+    anchored_first = ([code for code in A.ANCHORS if code in chosen] +
+                      [code for code in chosen if code not in A.ANCHORS])
+    for i, code in enumerate(anchored_first, 1):
         result = inspect_stock(root, code, inventory[code], reader)
         by_stock[result["read_status"]] += 1
         if result["days"]:

@@ -139,6 +139,8 @@ def load_pinned_plan(work, start, end, expected_sha, *, minimum=4000):
 def verify_recoverable_attempt(work, start, end, stocks):
     """Never create no-data receipts for a batch with no prior QMT download."""
     attempt_path = B.batch_attempt_path(work, start, end, stocks)
+    B.require(attempt_path.is_file() and not attempt_path.is_symlink(),
+              "CATCHUP_RECOVERY_REQUIRES_EXISTING_DOWNLOAD_ATTEMPT")
     attempt = O._load(attempt_path)
     B.require(attempt.get("format") == B.FORMAT
               and attempt.get("status") == "QMT_DOWNLOAD_ATTEMPT_NOT_SUCCESS_RECEIPT"

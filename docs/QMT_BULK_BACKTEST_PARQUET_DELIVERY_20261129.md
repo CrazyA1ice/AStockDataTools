@@ -69,6 +69,19 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 
 新增 7 项独立离线用例，代码合计 **51 项用例（只有前 44 项已经在用户 Windows 验证）**。实机三锚点下载/校准与后续全市场增量补源尚未执行；回测读取入口仍在 P0 待办。用户须先验证 51 项后再调用一次下载，无论成功或中断都应提交真实输出进行下一阶段判断，禁止自动重试。
 
+## 2026-11-29 本机真实校准 PASS，开发进入回测联合视图
+
+本机固定提交 `daf5f549cf500e016fcac37bf3d0efbd7350c613` 验收：**51/51 Python 离线测试 PASS**，一次性 2026-09-30 QMT `1m` 真实下载及比较：`000001.SZ`（SZ）、`600000.SH`（SH_OTHER）、`688001.SH`（STAR）均 **241/241 原生完整**，`OFFSET_MS=0`，`VOLUME_FACTOR=100`，`AMOUNT_FACTOR=1`，`OVERLAP_MEASURED_NATIVE_241`。这一结果是已知三类别锚点重叠通过，**不构成所有个股/BJ/其他周期普遍认证**，更不等于 2026-10～11 全市场已经下载。
+
+本阶段新增 `qmt_backtest_calibrated_overlay.py`：
+
+1. `--action seal`：只读 QMT **现有** 2026-09-30 缓存，重新与真实付费 1min 重叠证明，然后仅创建 SHA 绑定的私有 `calibration/paid-20260930-three-anchors-241.json`。不重复历史下载、不改源 Parquet；全部三个锚点 241、真实价格拟合 >=0.91、匹配 >=200、volume 100、amount 1、offset 0 后才封存。BJ 未覆盖，单独隔离。
+2. `qmt_backtest_bulk_private.py --action stage --download --allow-qmt-cache-mutation`：允许每批 1～20 股票 + 1m/1d、窗口 <=63 天的 QMT 缓存下载，**写入一次性私有下载意图；失败后不自动重试**。不能伪造缺失 09:30。若某次中断，改用 `--action stage-cache` 读取 QMT 已有缓存尝试私有分区暂存，不重复下载。
+3. `--action build`：只从 SHA 验证通过、每个股票日原生 241、时钟严格匹配的 `shards/1min` 私有数据中产生 `overlay/1min` 私有已校准 Parquet。按照来源类别锚点倍率转换量额，不改 OHLC 和毫秒时间戳；保留实际 09:30，缺失日单独计数，异常股票隔离。原始购买 Parquet、旧 240、H5 都不写。
+4. `--action query` / Python `query(root,work,stock,start,end)`：提供首版 **单证券、最多 63 自然日的只读回测接口**。自 2011 起的原付费历史只读取 2026-10-13（含）之前原件；2026-10-14 起只从上述已校准私有补丁读取，不把旧 10/11 月 240 混进 241 视图；严格拒绝重复 (ts,symbol)，返回 `purchased_rows`、`calibrated_qmt_rows` 及真实行情行。此为第一版回测入口，尚非全市场终态，不能宣称所有股票日均有数据。
+
+批次流程先做固定 3 锚点 **2026-10-14～2026-11-27** 实机冒烟，验证 cache download → 私有 raw → 转换后的私有 241 → 只读 query。新 55 项 bulk 测试 + 17 项 overlay 测试只是提交的合成用例，**尚未在 Windows 实机运行，不能写 PASS**。一旦冒烟通过，批次扩至 10～20 股票，补充按 QMT 证券列表自动分批及每日增量、day 的独立单位校准/读取，逐步连接 BackTestPlatForm。正式购买数据 physical 迁移不是 P0 门槛。
+
 ## 5. 已有证据 / 本轮交付状态（不可夸大）
 
 - 本机 Windows 此前已验：2026-09-30 购买版 241 根、QMT 2026-11-12 旧物理 240 根、2026-11-13 私有 QMT 21/5215 个股日已恢复并独立核验；该专项已不再是 P0 工作主线。

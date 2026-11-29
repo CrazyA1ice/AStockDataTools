@@ -232,6 +232,9 @@ class NineDayNativeLocalTests(unittest.TestCase):
         self.assertEqual(trace["anchor_index"], 1)
         self.assertNotIn("secret", "".join(logs))
         self.assertFalse(result["migration_apply_authorized"])
+        self.assertEqual(
+            result["source_status_counts"],
+            {"NATIVE_LOCAL_SDK_OR_SCHEMA_REVIEW_REQUIRED": 1})
 
     def test_16_generic_xtquant_import_exception_is_safe_classified(self):
         original_import = __import__

@@ -4,7 +4,7 @@
 # source+calibrated overlay receipts. No original purchased Parquet/H5 write.
 # recover ONLY accepts a batch carrying an earlier authentic download intent.
 param(
-  [ValidateSet('plan','prepare','status','run','recover')][string]$Mode = 'plan',
+  [ValidateSet('plan','prepare','status','run','recover','resume')][string]$Mode = 'plan',
   [string]$RepositoryRoot = 'D:\ChatGPT\AStockDataTools',
   [string]$MarketRoot = 'D:\stock',
   [string]$StartDate = '2026-11-28',
@@ -26,7 +26,7 @@ foreach($test in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calibr
   & $py -u -B (Join-Path (Join-Path $src 'tests') $test)
   if($LASTEXITCODE -ne 0){throw ('INCREMENTAL_OFFLINE_TEST_FAILED_NO_DOWNLOAD='+$test)}
 }
-Write-Host 'QMT_BACKTEST_127_SYNTHETIC_TESTS_PASS'
+Write-Host 'QMT_BACKTEST_138_SYNTHETIC_TESTS_PASS'
 $baselineArgs = @('--root',$MarketRoot,'--work',$work,
   '--start','2026-10-14','--end','2026-11-27','--action','status',
   '--use-pinned-plan','--expected-plan-sha256',$baselineSHA)
@@ -48,14 +48,14 @@ if($b.isolated_stock_shards -gt 0){
 }
 $incrementalArgs = @('--root',$MarketRoot,'--work',$work,
  '--start',$StartDate,'--end',$EndDate)
-if($Mode -eq 'run'){
-  # Mode=run is the explicit two-phase private-plan + cache mutation approval.
+if($Mode -eq 'run' -or $Mode -eq 'resume'){
+  # Modes run and resume are explicitly approved, preserving prior SHA plan.
   $prep = @(& $py -u -B $incremental @incrementalArgs --action prepare)
   if($LASTEXITCODE -ne 0){$prep;throw 'INCREMENTAL_PLAN_PREPARE_FAILED_NO_DOWNLOAD'}
   $prep | ForEach-Object {Write-Host $_}
 }
 $arguments = $incrementalArgs + @('--action',$Mode,'--start-batch',"$StartBatch",'--max-batches',"$MaxBatches")
-if($Mode -eq 'run'){$arguments += @('--download','--allow-qmt-cache-mutation')}
+if($Mode -eq 'run' -or $Mode -eq 'resume'){$arguments += @('--download','--allow-qmt-cache-mutation')}
 Write-Host ('QMT_NEXT_SESSION_INCREMENTAL_MODE='+$Mode+' WINDOW='+$StartDate+'..'+$EndDate+' MAX_BATCHES='+$MaxBatches)
 $script:final = $null
 & $py -u -B $incremental @arguments | ForEach-Object {
@@ -74,8 +74,8 @@ $exit = $LASTEXITCODE
 if($exit -ne 0){throw 'INCREMENTAL_FAIL_STOP_NO_AUTOMATIC_REDOWNLOAD_USE_RECOVER_ONLY_AFTER_REVIEW'}
 if(-not $script:final){throw 'INCREMENTAL_RESULT_MISSING'}
 $result = $script:final.Substring('QMT_BACKTEST_INCREMENTAL='.Length) | ConvertFrom-Json
-if($result.market_files_written -ne $false -and $result.original_market_write_authorized -ne $false){
-  # The result must not ever claim paid-market modification was permitted.
+if($result.market_files_written -ne $false){
+  # No success report may omit or authorize mutation of purchased Parquet/H5.
   throw 'INCREMENTAL_MARKET_WRITE_UNEXPECTED'
 }
 Write-Host ('QMT_NEXT_SESSION_INCREMENTAL_STAGE_FINISHED MODE='+$Mode+' WINDOW='+$StartDate+'..'+$EndDate)

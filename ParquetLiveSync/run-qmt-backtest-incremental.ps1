@@ -26,7 +26,7 @@ foreach($test in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calibr
   & $py -u -B (Join-Path (Join-Path $src 'tests') $test)
   if($LASTEXITCODE -ne 0){throw ('INCREMENTAL_OFFLINE_TEST_FAILED_NO_DOWNLOAD='+$test)}
 }
-Write-Host 'QMT_BACKTEST_140_SYNTHETIC_TESTS_PASS'
+Write-Host 'QMT_BACKTEST_141_SYNTHETIC_TESTS_PASS'
 $baselineArgs = @('--root',$MarketRoot,'--work',$work,
   '--start','2026-10-14','--end','2026-11-27','--action','status',
   '--use-pinned-plan','--expected-plan-sha256',$baselineSHA)

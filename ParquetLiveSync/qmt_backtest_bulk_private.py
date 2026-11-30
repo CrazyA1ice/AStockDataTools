@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import time
+import time as time_module
 
 FORMAT = "qmt_bulk_backtest_private_native_stage_v1"
 FIELDS = ("open", "high", "low", "close", "volume", "amount")
@@ -148,7 +148,7 @@ def read_calendar_before_download(xtdata, start, end, *, pause=None):
     Do not retry the history download itself, even if its SDK raises 10054.
     """
     if pause is None:
-        pause = time.sleep
+        pause = time_module.sleep
     for retry in range(3):
         try:
             raw = xtdata.get_trading_dates(

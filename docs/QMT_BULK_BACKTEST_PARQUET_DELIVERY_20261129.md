@@ -142,6 +142,24 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 
 新代码源测试 **55 bulk + 17 overlay + 30 catchup + 8 stockday = 110 项（仅编写，还没有本机回传110/110 PASS）**。此前 108/108 PASS 仅适用于上一版本。继续执行时应先实机验证新 110 项，再根据实际情况从第 76 批开始；失败不重下，用原始尝试凭据只读恢复；最大批次由用户 Windows 前台任务显式参数控制。
 
+## 2026-11-30 首次全市场任务完成：262/262 批，正式转入缺口审计与日增量
+
+用户 Windows 日志 `粘贴的文本 (1)(20261130-110653).txt` 对固定提交 `627800375a16e902a2ec3c8879a5530ec7b96fe4` 的实测表明：
+
+- **110/110** 当时合成测试全部 PASS；再次 SHA 复核第 0～75 批已完成 **76/262**，**1,520 只尝试、1,508 只有校准私有分钟分片、12 只隔离**；当时已完整原生/已校准 1min 股日 **49,423**，QMT 独立 1d **49,876**，已完成子集的 1d 缺口 **284**，条件连续上市的 1min 股日缺口 **737**。
+- 本次随后一次完成 **第 76～261 共 186 批**，`completed_batch_indices` 包括全部 186 个连续批次，`QMT_PINNED_CONTINUOUS_BATCH_PASS`。本次新隔离 **22** 只，累计 **34** 只。**总 262/262 批、固定首次市场快照中的 5,225/5,225 股票已经尝试处理**；按历史批次被接受的单股校准分片计 **5,191 只**。这是 **first-pass processing complete**，不是每股每个交易日都完整。
+- 上传的 408 行大日志中某个批次（如 253）缺失独立可解析的 `BATCH_COMPLETE` 行，但最终批次列表已确认包含它；所以总分钟股日数/日线股日数**不得从被截断的日志求和**。须使用用户本机 `--action status --use-pinned-plan` 从 **262 个原始 SHA 分片回执、Parquet footer 和每股各周期 accepted_days**读取精确覆盖及隔离列表。不重做下载。
+- 所有批次的 `market_files_written=false`；原购买 Parquet、H5、旧 240 物理月库未授权更改；QMT 原生源和已量纲校准的回测 1min 仍位于项目私有候选层。
+- 第一轮原始 `沪深A股` 市场快照并非历史上市/退市全集，也不包括 BJ。隔离股票可能对应某日无 QMT 原生分钟，不等于源文件损坏；原来的 `OVERLAY_RAW_SHA_INVALID` 一词包含了 **没有生成 Parquet、source receipt 的 accepted_days=0** 的情形。新 `explain_isolation` 将查看真正来源回执，区分 `NO_QUALIFIED_NATIVE_1MIN_STOCKDAYS`、`MISSING_NATIVE_1MIN_RECEIPT_REVIEW_REQUIRED` 与 `RAW_REFERENCE_MISMATCH_REVIEW_REQUIRED`，不补造数据也不擅自重新下载。
+
+### 新增下一交易日增量路径
+
+新 `ParquetLiveSync/qmt_backtest_incremental.py` 以**此前已 SHA 固化的原始 5,225 股票计划**派生新日期窗口（默认演示 **2026-11-28～2026-11-30**，其中 11/28–29 周末不产生交易日），冻结新计划到独立的 `coverage/catchup-YYYYMMDD-YYYYMMDD.json`，不得覆盖先前 2026-10-14～11-27 的物理源或私有回执。限制 **最后已收盘日、最长 63 自然日、禁止与任何现存私有日期窗口重叠**。默认 `plan` 完全只读；`prepare` 只写不可变私有计划；只有明确选择 `run --download --allow-qmt-cache-mutation` 才允许批量读取/下载 QMT `1m+1d` 并生成按 volume×100、amount×1 校准的新窗口私有 1min。缺交易日、源未授权/源 SHA 变化、任何下载中断均停止；`recover` 仅已尝试下载的批次允许 cache-only 恢复。
+
+`ParquetLiveSync/run-qmt-backtest-incremental.ps1` 一条 Windows PowerShell 命令：首先在用户机器执行五套 **127 项新版本合成离线测试（此前实机只验证旧 110 项，新代码尚待验证）**，再只读二次 SHA 核验全部 262 批、输出精确隔离分类与 1m/1d 股日；之后根据显式 `-Mode plan|prepare|status|run|recover` 检查或受控执行新日期窗口。后续新增 IPO/退市或北交所股票应建立另一条受控 universe refresh 管线；不能声称固定 5,225 股票增量覆盖新上市股票。
+
+首次回填已经完成，本阶段应优先**核实真实审计缺口 → 完成首次增量的 11/30 股票日 → 搭建连续日增量方案 → 回测平台真实查询对接**。不重跑历史所有 262 批。
+
 ## 5. 已有证据 / 本轮交付状态（不可夸大）
 
 - 本机 Windows 此前已验：2026-09-30 购买版 241 根、QMT 2026-11-12 旧物理 240 根、2026-11-13 私有 QMT 21/5215 个股日已恢复并独立核验；该专项已不再是 P0 工作主线。

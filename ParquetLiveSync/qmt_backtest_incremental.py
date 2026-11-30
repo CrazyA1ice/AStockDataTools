@@ -99,13 +99,13 @@ def main_run(work, root, start, end, *, action="plan",
              start_batch=-1, max_batches=25, download=False,
              allow_cache_mutation=False, reader=None,
              clock=None, minimum=4000):
-    B.require(action in ("plan", "prepare", "status", "run", "recover"),
+    B.require(action in ("plan", "prepare", "status", "run", "recover", "resume"),
               "INCREMENTAL_ACTION_INVALID")
-    B.require(not download or (action == "run" and allow_cache_mutation),
+    B.require(not download or (action in ("run", "resume") and allow_cache_mutation),
               "INCREMENTAL_DOWNLOAD_EXPLICIT_DOUBLE_FLAG")
     B.require(not allow_cache_mutation or download,
               "INCREMENTAL_MUTATION_FLAG_UNPAIRED")
-    B.require(action != "run" or (download and allow_cache_mutation),
+    B.require(action not in ("run", "resume") or (download and allow_cache_mutation),
               "INCREMENTAL_RUN_NOT_AUTHORIZED")
     B.require(type(start_batch) is int and start_batch >= -1
               and type(max_batches) is int and 1 <= max_batches <= 262,
@@ -126,7 +126,7 @@ def main_run(work, root, start, end, *, action="plan",
     C.load_pinned_plan(work, start, end, sha, minimum=minimum)
     if reader is None:
         from xtquant import xtdata as reader
-    if action == "run":
+    if action in ("run", "resume"):
         B.require(hasattr(reader, "get_trading_dates"),
                   "INCREMENTAL_QMT_CALENDAR_API_MISSING")
         B.read_calendar_before_download(reader, start, end)
@@ -157,7 +157,7 @@ def main(argv=None):
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--start", type=date.fromisoformat, required=True)
     p.add_argument("--end", type=date.fromisoformat, required=True)
-    p.add_argument("--action", choices=("plan", "prepare", "status", "run", "recover"),
+    p.add_argument("--action", choices=("plan", "prepare", "status", "run", "recover", "resume"),
                    default="plan")
     p.add_argument("--start-batch", type=int, default=-1)
     p.add_argument("--max-batches", type=int, default=25)

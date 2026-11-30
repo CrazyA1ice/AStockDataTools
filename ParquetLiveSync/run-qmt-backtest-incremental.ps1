@@ -26,7 +26,7 @@ foreach($test in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calibr
   & $py -u -B (Join-Path (Join-Path $src 'tests') $test)
   if($LASTEXITCODE -ne 0){throw ('INCREMENTAL_OFFLINE_TEST_FAILED_NO_DOWNLOAD='+$test)}
 }
-Write-Host 'QMT_BACKTEST_138_SYNTHETIC_TESTS_PASS'
+Write-Host 'QMT_BACKTEST_140_SYNTHETIC_TESTS_PASS'
 $baselineArgs = @('--root',$MarketRoot,'--work',$work,
   '--start','2026-10-14','--end','2026-11-27','--action','status',
   '--use-pinned-plan','--expected-plan-sha256',$baselineSHA)
@@ -53,6 +53,17 @@ if($Mode -eq 'run' -or $Mode -eq 'resume'){
   $prep = @(& $py -u -B $incremental @incrementalArgs --action prepare)
   if($LASTEXITCODE -ne 0){$prep;throw 'INCREMENTAL_PLAN_PREPARE_FAILED_NO_DOWNLOAD'}
   $prep | ForEach-Object {Write-Host $_}
+}
+if($Mode -eq 'resume'){
+  $pre = @(& $py -u -B $incremental @incrementalArgs --action status)
+  if($LASTEXITCODE -ne 0){$pre;throw 'INCREMENTAL_RESUME_STATUS_FAILED_BEFORE_DOWNLOAD'}
+  $preLines = @($pre | Where-Object {$_ -like 'QMT_BACKTEST_INCREMENTAL=*'})
+  if($preLines.Count -ne 1){$pre;throw 'INCREMENTAL_RESUME_STATUS_MISSING'}
+  $preDoc = $preLines[0].Substring('QMT_BACKTEST_INCREMENTAL='.Length) | ConvertFrom-Json
+  if($preDoc.status -ne 'CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY' -or
+     $preDoc.market_files_written -ne $false -or
+     $preDoc.qmt_history_download_called -ne $false){throw 'INCREMENTAL_RESUME_STATUS_NOT_TRUSTED'}
+  Write-Host ('QMT_INCREMENTAL_SAFE_RESUME_CHECKPOINT COMPLETED='+$preDoc.completed_batches_verified+'/'+$preDoc.total_batches+' NEXT='+$preDoc.next_unfinished_batch_index+' PREVIOUS_DOWNLOAD_ATTEMPT='+$preDoc.next_unfinished_batch_download_attempt_exists+' SAFE_MODE='+$preDoc.next_unfinished_safe_resume_mode)
 }
 $arguments = $incrementalArgs + @('--action',$Mode,'--start-batch',"$StartBatch",'--max-batches',"$MaxBatches")
 if($Mode -eq 'run' -or $Mode -eq 'resume'){$arguments += @('--download','--allow-qmt-cache-mutation')}

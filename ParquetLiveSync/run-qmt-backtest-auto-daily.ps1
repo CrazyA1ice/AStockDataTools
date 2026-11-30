@@ -1,6 +1,7 @@
 # Safe daily QMT stock-day private 1m/1d increment. No manual dates.
-# 'plan' is readonly: 156 offline tests, old 262-batch SHA audit and
-# current 2026-11-30 incremental SHA audit, then next closed-session proposal.
+# 'plan' is readonly: 156 offline tests and a one-time historical SHA audit.
+# 'run' uses SHA-validated immutable plans and checks pending daily stockdays
+# without rehashing the entire old 33-day first-pass every single evening.
 # 'run' is explicit QMT cache mutation approval, guarded by immutable receipts.
 # First new window is selected automatically only after 16:30 Asia/Shanghai.
 param(
@@ -18,31 +19,35 @@ $baseline=Join-Path $src 'qmt_backtest_catchup.py'
 $daily=Join-Path $src 'qmt_backtest_auto_daily.py'
 if(-not(Test-Path -LiteralPath $py -PathType Leaf)){throw 'QMT_DAILY_PYTHON_MISSING'}
 if(@(git -C $tree status --porcelain).Count -ne 0){throw 'QMT_DAILY_WORKTREE_DIRTY'}
-foreach($test in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calibrated_overlay.py','test_qmt_backtest_catchup.py','test_qmt_backtest_stockday_coverage.py','test_qmt_backtest_incremental.py','test_qmt_backtest_auto_daily.py')){
-  & $py -u -B (Join-Path (Join-Path $src 'tests') $test)
-  if($LASTEXITCODE -ne 0){throw ('QMT_DAILY_OFFLINE_TEST_FAILED_NO_DOWNLOAD='+$test)}
-}
-Write-Host 'QMT_BACKTEST_156_SYNTHETIC_TESTS_PASS'
-$proven=@(
-  @('2026-10-14','2026-11-27','5046ad9c3a5b9025dc2496f9a2a4475c3cc768d3668258f77e79840308817b59'),
-  @('2026-11-28','2026-11-30','e32173a6460abd2133286a5b22ca63046c7930573cc3d64d8beef5343eed0bea')
-)
-foreach($window in $proven){
-  $cmd=@('--root',$MarketRoot,'--work',$work,'--start',$window[0],'--end',$window[1],
-         '--action','status','--use-pinned-plan','--expected-plan-sha256',$window[2])
-  $read=@(& $py -B $baseline @cmd)
-  if($LASTEXITCODE -ne 0){$read;throw ('QMT_DAILY_EXISTING_SHA_AUDIT_FAILED_NO_DOWNLOAD='+$window[0])}
-  $matches=@($read | Where-Object{$_ -like 'QMT_BACKTEST_CATCHUP_COMPLETE=*'})
-  if($matches.Count -ne 1){throw 'QMT_DAILY_COMPLETED_CHECKPOINT_NOT_FOUND'}
-  $doc=$matches[0].Substring('QMT_BACKTEST_CATCHUP_COMPLETE='.Length) | ConvertFrom-Json
-  if($doc.status -ne 'CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY' -or
-     $doc.plan_sha256 -ne $window[2] -or
-     $doc.completed_batches_verified -ne 262 -or
-     $doc.verified_stock_shards -ne 5225 -or
-     $doc.market_files_written -ne $false -or
-     $doc.qmt_history_download_called -ne $false){throw ('QMT_DAILY_ORIGINAL_CHECKPOINT_NOT_VERIFIED='+$window[0])}
-  Write-Host ('QMT_DAILY_SHA_AUDIT_PASS WINDOW='+$window[0]+'..'+$window[1]+' VERIFIED_BATCHES='+$doc.completed_batches_verified+' CALIBRATED_STOCKS='+$doc.calibrated_stock_shards+' ISOLATED_STOCKS='+$doc.isolated_stock_shards+' NATIVE_1MIN_STOCKDAYS='+$doc.verified_native_1m_stockdays+' CALIBRATED_1MIN_STOCKDAYS='+$doc.verified_calibrated_1min_stockdays+' QMT_1DAY_STOCKDAYS='+$doc.verified_independent_qmt_1d_stockdays+' QMT_DAY_GAPS='+$doc.qmt_1d_gap_stockdays_in_completed_batches)
-}
+if($Mode -eq 'plan'){
+  # Expensive full-history verification and 156 regression cases run only
+  # during explicit read-only preflight, never on the daily scheduled run.
+  foreach($test in @('test_qmt_backtest_bulk_private.py','test_qmt_backtest_calibrated_overlay.py','test_qmt_backtest_catchup.py','test_qmt_backtest_stockday_coverage.py','test_qmt_backtest_incremental.py','test_qmt_backtest_auto_daily.py')){
+    & $py -u -B (Join-Path (Join-Path $src 'tests') $test)
+    if($LASTEXITCODE -ne 0){throw ('QMT_DAILY_OFFLINE_TEST_FAILED_NO_DOWNLOAD='+$test)}
+  }
+  Write-Host 'QMT_BACKTEST_156_SYNTHETIC_TESTS_PASS'
+  $proven=@(
+    @('2026-10-14','2026-11-27','5046ad9c3a5b9025dc2496f9a2a4475c3cc768d3668258f77e79840308817b59'),
+    @('2026-11-28','2026-11-30','e32173a6460abd2133286a5b22ca63046c7930573cc3d64d8beef5343eed0bea')
+  )
+  foreach($window in $proven){
+    $cmd=@('--root',$MarketRoot,'--work',$work,'--start',$window[0],'--end',$window[1],
+           '--action','status','--use-pinned-plan','--expected-plan-sha256',$window[2])
+    $read=@(& $py -B $baseline @cmd)
+    if($LASTEXITCODE -ne 0){$read;throw ('QMT_DAILY_EXISTING_SHA_AUDIT_FAILED_NO_DOWNLOAD='+$window[0])}
+    $matches=@($read | Where-Object{$_ -like 'QMT_BACKTEST_CATCHUP_COMPLETE=*'})
+    if($matches.Count -ne 1){throw 'QMT_DAILY_COMPLETED_CHECKPOINT_NOT_FOUND'}
+    $doc=$matches[0].Substring('QMT_BACKTEST_CATCHUP_COMPLETE='.Length) | ConvertFrom-Json
+    if($doc.status -ne 'CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY' -or
+       $doc.plan_sha256 -ne $window[2] -or
+       $doc.completed_batches_verified -ne 262 -or
+       $doc.verified_stock_shards -ne 5225 -or
+       $doc.market_files_written -ne $false -or
+       $doc.qmt_history_download_called -ne $false){throw ('QMT_DAILY_ORIGINAL_CHECKPOINT_NOT_VERIFIED='+$window[0])}
+    Write-Host ('QMT_DAILY_SHA_AUDIT_PASS WINDOW='+$window[0]+'..'+$window[1]+' VERIFIED_BATCHES='+$doc.completed_batches_verified+' CALIBRATED_STOCKS='+$doc.calibrated_stock_shards+' ISOLATED_STOCKS='+$doc.isolated_stock_shards+' NATIVE_1MIN_STOCKDAYS='+$doc.verified_native_1m_stockdays+' CALIBRATED_1MIN_STOCKDAYS='+$doc.verified_calibrated_1min_stockdays+' QMT_1DAY_STOCKDAYS='+$doc.verified_independent_qmt_1d_stockdays+' QMT_DAY_GAPS='+$doc.qmt_1d_gap_stockdays_in_completed_batches)
+  }
+  }
 $args=@('--work',$work,'--root',$MarketRoot,'--action',$Mode,'--max-batches',"$MaxBatches")
 if($Mode -eq 'run'){$args+=@('--download','--allow-qmt-cache-mutation')}
 Write-Host ('QMT_AUTO_DAILY_ACTION='+$Mode+' MAX_BATCHES='+$MaxBatches)

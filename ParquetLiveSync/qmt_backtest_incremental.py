@@ -129,12 +129,7 @@ def main_run(work, root, start, end, *, action="plan",
     if action == "run":
         B.require(hasattr(reader, "get_trading_dates"),
                   "INCREMENTAL_QMT_CALENDAR_API_MISSING")
-        raw_calendar = reader.get_trading_dates(
-            "SH", start_time=start.strftime("%Y%m%d"),
-            end_time=end.strftime("%Y%m%d"), count=-1)
-        B.require(raw_calendar is not None and len(raw_calendar) > 0,
-                  "INCREMENTAL_WINDOW_HAS_NO_QMT_TRADING_SESSION")
-        B.parse_calendar(raw_calendar, start, end)
+        B.read_calendar_before_download(reader, start, end)
     progress = C.run(root, work, start, end, action="status",
                      expected_plan_sha=sha, use_pinned_plan=True,
                      minimum=minimum, emit=lambda _: None)

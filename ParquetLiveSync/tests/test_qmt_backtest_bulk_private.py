@@ -515,7 +515,7 @@ class BatchTests(unittest.TestCase):
                 self.history_calls += 1
         sdk = SDK()
         with patch.object(B, "read_qmt", return_value={}), \
-             patch.object(B.time, "sleep", return_value=None) as sleep:
+             patch.object(B.time_module, "sleep", return_value=None) as sleep:
             result = B.run(Path(self.tmp.name), self.work, self.day, self.day,
                            ["600000.SH"], action="stage", download=True,
                            allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
@@ -535,7 +535,7 @@ class BatchTests(unittest.TestCase):
             def download_history_data2(self, *a, **kw):
                 self.history_calls += 1
         sdk = SDK()
-        with patch.object(B.time, "sleep", return_value=None):
+        with patch.object(B.time_module, "sleep", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "10054"):
                 B.run(Path(self.tmp.name), self.work, self.day, self.day,
                       ["600000.SH"], action="stage", download=True,
@@ -543,6 +543,21 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(sdk.calls, 3)
         self.assertEqual(sdk.history_calls, 0)
         self.assertFalse((self.work / "attempts").exists())
+
+
+    def test_58_calendar_retry_module_does_not_shadow_datetime_time(self):
+        from datetime import time as datetime_time
+        self.assertIs(B.time, datetime_time)
+        self.assertTrue(callable(B.time))
+        self.assertEqual(B.time(0), datetime_time(0))
+        self.assertTrue(hasattr(B.time_module, "sleep"))
+        accepted, rejected = B.normalize_daily(
+            Frame([{"time": "2026-11-13 00:00:00",
+                    "open": 10.0, "high": 10.1, "low": 9.9,
+                    "close": 10.0, "volume": 100.0,
+                    "amount": 1000.0}]), "600000.SH", [self.day])
+        self.assertEqual(set(accepted), {self.day})
+        self.assertFalse(rejected)
 
 
 if __name__ == "__main__":

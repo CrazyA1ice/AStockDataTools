@@ -57,11 +57,14 @@ def choose(work, *, clock=None, minimum=4000):
     candidates.sort()
     previous_end = I.BASE_END
     for start, end, sha in candidates:
-        B.require(start > previous_end, "AUTO_DAILY_OVERLAPPING_WINDOWS")
+        B.require(start == previous_end + timedelta(days=1),
+                  "AUTO_DAILY_NONCONTIGUOUS_WINDOW_MUST_NOT_SKIP_DATES")
         progress = C.run(None, work, start, end, action="status",
                          expected_plan_sha=sha, use_pinned_plan=True,
                          minimum=minimum, emit=lambda _: None)
         if progress["next_unfinished_batch_index"] is not None:
+            B.require((start, end, sha) == candidates[-1],
+                      "AUTO_DAILY_LATER_PLAN_BEFORE_EARLIER_COMPLETE")
             return {"format": FORMAT, "status": "RESUME_PREVIOUS_WINDOW",
                     "window": [str(start), str(end)],
                     "plan_sha256": sha,

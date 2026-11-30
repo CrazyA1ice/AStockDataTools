@@ -28,24 +28,24 @@ if($Mode -eq 'plan'){
   }
   Write-Host 'QMT_BACKTEST_156_SYNTHETIC_TESTS_PASS'
   $proven=@(
-    @('2026-10-14','2026-11-27','5046ad9c3a5b9025dc2496f9a2a4475c3cc768d3668258f77e79840308817b59'),
-    @('2026-11-28','2026-11-30','e32173a6460abd2133286a5b22ca63046c7930573cc3d64d8beef5343eed0bea')
+    @{Start='2026-10-14';End='2026-11-27';Sha='5046ad9c3a5b9025dc2496f9a2a4475c3cc768d3668258f77e79840308817b59'},
+    @{Start='2026-11-28';End='2026-11-30';Sha='e32173a6460abd2133286a5b22ca63046c7930573cc3d64d8beef5343eed0bea'}
   )
   foreach($window in $proven){
-    $cmd=@('--root',$MarketRoot,'--work',$work,'--start',$window[0],'--end',$window[1],
-           '--action','status','--use-pinned-plan','--expected-plan-sha256',$window[2])
+    $cmd=@('--root',$MarketRoot,'--work',$work,'--start',$window.Start,'--end',$window.End,
+           '--action','status','--use-pinned-plan','--expected-plan-sha256',$window.Sha)
     $read=@(& $py -B $baseline @cmd)
-    if($LASTEXITCODE -ne 0){$read;throw ('QMT_DAILY_EXISTING_SHA_AUDIT_FAILED_NO_DOWNLOAD='+$window[0])}
+    if($LASTEXITCODE -ne 0){$read;throw ('QMT_DAILY_EXISTING_SHA_AUDIT_FAILED_NO_DOWNLOAD='+$window.Start)}
     $matches=@($read | Where-Object{$_ -like 'QMT_BACKTEST_CATCHUP_COMPLETE=*'})
     if($matches.Count -ne 1){throw 'QMT_DAILY_COMPLETED_CHECKPOINT_NOT_FOUND'}
     $doc=$matches[0].Substring('QMT_BACKTEST_CATCHUP_COMPLETE='.Length) | ConvertFrom-Json
     if($doc.status -ne 'CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY' -or
-       $doc.plan_sha256 -ne $window[2] -or
+       $doc.plan_sha256 -ne $window.Sha -or
        $doc.completed_batches_verified -ne 262 -or
        $doc.verified_stock_shards -ne 5225 -or
        $doc.market_files_written -ne $false -or
-       $doc.qmt_history_download_called -ne $false){throw ('QMT_DAILY_ORIGINAL_CHECKPOINT_NOT_VERIFIED='+$window[0])}
-    Write-Host ('QMT_DAILY_SHA_AUDIT_PASS WINDOW='+$window[0]+'..'+$window[1]+' VERIFIED_BATCHES='+$doc.completed_batches_verified+' CALIBRATED_STOCKS='+$doc.calibrated_stock_shards+' ISOLATED_STOCKS='+$doc.isolated_stock_shards+' NATIVE_1MIN_STOCKDAYS='+$doc.verified_native_1m_stockdays+' CALIBRATED_1MIN_STOCKDAYS='+$doc.verified_calibrated_1min_stockdays+' QMT_1DAY_STOCKDAYS='+$doc.verified_independent_qmt_1d_stockdays+' QMT_DAY_GAPS='+$doc.qmt_1d_gap_stockdays_in_completed_batches)
+       $doc.qmt_history_download_called -ne $false){throw ('QMT_DAILY_ORIGINAL_CHECKPOINT_NOT_VERIFIED='+$window.Start)}
+    Write-Host ('QMT_DAILY_SHA_AUDIT_PASS WINDOW='+$window.Start+'..'+$window.End+' VERIFIED_BATCHES='+$doc.completed_batches_verified+' CALIBRATED_STOCKS='+$doc.calibrated_stock_shards+' ISOLATED_STOCKS='+$doc.isolated_stock_shards+' NATIVE_1MIN_STOCKDAYS='+$doc.verified_native_1m_stockdays+' CALIBRATED_1MIN_STOCKDAYS='+$doc.verified_calibrated_1min_stockdays+' QMT_1DAY_STOCKDAYS='+$doc.verified_independent_qmt_1d_stockdays+' QMT_DAY_GAPS='+$doc.qmt_1d_gap_stockdays_in_completed_batches)
   }
   }
 $args=@('--work',$work,'--root',$MarketRoot,'--action',$Mode,'--max-batches',"$MaxBatches")

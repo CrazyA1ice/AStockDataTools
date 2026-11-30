@@ -180,6 +180,14 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 
 新源码测试组成：**57 bulk + 17 overlay + 39 catchup + 8 stockday + 19 incremental = 140 项已编写**。**140 项尚未在用户本机回传验证结果**，本轮只能确认先前 127 批次之后第 128 批的 SDK 连接复位；不应误报余下所有批次完成。
 
+## 2026-11-30 Windows 140 套回归暴露的时间命名冲突（已修复，未重新下载）
+
+在固定提交 `5e389dfb14500d40e0ae630e9b7ab656e6e88690` 上，用户 Windows 回传的 **57 项 bulk 合成测试有 2 项失败**（`test_19_daily_valid`、`test_31_qmt_daily_yyyymmdd_index_without_time_column`）；错误在 `normalize_daily` 的 `datetime.combine(day, time(0), CN)`：新增 `import time` 覆盖了 `from datetime import time`，触发 `TypeError: 'module' object is not callable`。Windows 驱动在首个离线测试文件失败时立即退出，**没有进入 2026-11-30 增量批次 status 或 QMT 历史缓存下载**；第 0～127 批已有真实回执依旧不应重做。
+
+修复仅重命名为 `import time as time_module` 与 `pause=time_module.sleep`，保持原 `datetime.time` 的日线时间戳计算不变；两份测试文件里的两处各自 `patch.object(B.time, "sleep")` 均改为 `patch.object(B.time_module, "sleep")`。新增 `test_58_calendar_retry_module_does_not_shadow_datetime_time`，同时验证日线 `normalize_daily` 与日期类型绑定，防止再次静默引入命名覆盖。
+
+新合成测试总计 **58 bulk + 17 overlay + 39 catchup + 8 stockday + 19 incremental = 141 项**。这些新测试**尚未收到 Windows 141/141 PASS**，只可陈述源码已经修复，不可把新的 141 项宣称为已通过。用户可继续使用新的固定代码快照运行 `run-qmt-backtest-incremental.ps1 -Mode resume -MaxBatches 134`：先测试 141 项，再读取最早未完成批次的真实下载尝试凭据；无意图才会首次下载，有意图只读 QMT cache 恢复，历史购买 Parquet/H5 不变。
+
 ## 5. 已有证据 / 本轮交付状态（不可夸大）
 
 - 本机 Windows 此前已验：2026-09-30 购买版 241 根、QMT 2026-11-12 旧物理 240 根、2026-11-13 私有 QMT 21/5215 个股日已恢复并独立核验；该专项已不再是 P0 工作主线。

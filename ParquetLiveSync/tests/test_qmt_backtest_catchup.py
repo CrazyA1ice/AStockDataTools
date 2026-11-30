@@ -628,5 +628,37 @@ class CatchupTests(unittest.TestCase):
                       emit=lambda _: None)
 
 
+    def test_38_next_unfinished_status_finds_no_attempt_after_calendar_10054(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        C._save_plan(self.work, plan, sha)
+        result = C.run(self.root, self.work, self.start, self.end,
+                       action="status", use_pinned_plan=True,
+                       expected_plan_sha=sha, minimum=1, emit=lambda _: None)
+        self.assertEqual(result["next_unfinished_batch_index"], 0)
+        self.assertFalse(result["next_unfinished_batch_download_attempt_exists"])
+        self.assertEqual(result["next_unfinished_safe_resume_mode"],
+                         "FIRST_HISTORY_DOWNLOAD_NOT_PREVIOUSLY_ATTEMPTED")
+
+    def test_39_next_unfinished_status_finds_real_attempt_and_validates_it(self):
+        plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
+                                minimum=1)
+        C._save_plan(self.work, plan, sha)
+        attempt = self._save_attempt()
+        result = C.run(self.root, self.work, self.start, self.end,
+                       action="status", use_pinned_plan=True,
+                       expected_plan_sha=sha, minimum=1, emit=lambda _: None)
+        self.assertTrue(result["next_unfinished_batch_download_attempt_exists"])
+        self.assertEqual(result["next_unfinished_safe_resume_mode"],
+                         "CACHE_ONLY_RECOVERY")
+        doc = C.O._load(attempt)
+        doc["stocks"] = ["000001.SZ"]
+        attempt.write_bytes(B.canonical(doc))
+        with self.assertRaisesRegex(ValueError, "CATCHUP_RECOVERY_ATTEMPT_PROVENANCE_INVALID"):
+            C.run(self.root, self.work, self.start, self.end,
+                  action="status", use_pinned_plan=True,
+                  expected_plan_sha=sha, minimum=1, emit=lambda _: None)
+
+
 if __name__ == "__main__":
     unittest.main()

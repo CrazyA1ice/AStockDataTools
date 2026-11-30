@@ -224,7 +224,7 @@ class IncrementalTests(unittest.TestCase):
                     raise RuntimeError('func:getTradingDatesByMarket, error:{ "error id" : 10054, "isNetError" : true }')
                 return ["20261130"]
         sdk = FlakySDK()
-        with patch.object(B.time, "sleep", return_value=None), \
+        with patch.object(B.time_module, "sleep", return_value=None), \
              patch.object(C, "run", return_value={
                  "next_unfinished_batch_index": None,
                  "completed_batches_verified": 262}):
@@ -242,7 +242,7 @@ class IncrementalTests(unittest.TestCase):
                 self.days += 1
                 raise RuntimeError('func:getTradingDatesByMarket, error:{ "error id" : 10054, "isNetError" : true }')
         sdk = BrokenSDK()
-        with patch.object(B.time, "sleep", return_value=None), \
+        with patch.object(B.time_module, "sleep", return_value=None), \
              patch.object(C, "run", side_effect=AssertionError("NO_STAGE")):
             with self.assertRaisesRegex(RuntimeError, "10054"):
                 self._run(action="resume", download=True,

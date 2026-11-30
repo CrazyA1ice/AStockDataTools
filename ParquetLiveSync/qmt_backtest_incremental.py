@@ -30,13 +30,13 @@ FORMAT = "qmt_backtest_pinned_incremental_v1"
 
 
 def require_closed_window(start, end, *, clock=None):
-    B.requested_window(start, end)
+    B.require(isinstance(start, date) and isinstance(end, date)
+              and start <= end and (end - start).days <= 62,
+              "INCREMENTAL_WINDOW_INVALID_OR_TOO_LONG")
     B.require(start >= FIRST_INCREMENTAL,
               "INCREMENTAL_MUST_NOT_OVERLAP_FIRST_PASS")
-    now = datetime.now(B.CN) if clock is None else clock.astimezone(B.CN)
-    last_closed_candidate = (
-        now.date() if (now.hour, now.minute) >= (15, 30)
-        else now.date() - timedelta(days=1))
+    now = datetime.now(B.CN) if clock is None else clock
+    last_closed_candidate = B.last_closed_day(now)
     B.require(end <= last_closed_candidate,
               "INCREMENTAL_END_NOT_YET_CLOSED")
     return last_closed_candidate
@@ -129,10 +129,12 @@ def main_run(work, root, start, end, *, action="plan",
     if action == "run":
         B.require(hasattr(reader, "get_trading_dates"),
                   "INCREMENTAL_QMT_CALENDAR_API_MISSING")
-        sessions = B.parse_calendar(reader.get_trading_dates(
+        raw_calendar = reader.get_trading_dates(
             "SH", start_time=start.strftime("%Y%m%d"),
-            end_time=end.strftime("%Y%m%d"), count=-1), start, end)
-        B.require(bool(sessions), "INCREMENTAL_WINDOW_HAS_NO_QMT_TRADING_SESSION")
+            end_time=end.strftime("%Y%m%d"), count=-1)
+        B.require(raw_calendar is not None and len(raw_calendar) > 0,
+                  "INCREMENTAL_WINDOW_HAS_NO_QMT_TRADING_SESSION")
+        B.parse_calendar(raw_calendar, start, end)
     progress = C.run(root, work, start, end, action="status",
                      expected_plan_sha=sha, use_pinned_plan=True,
                      minimum=minimum, emit=lambda _: None)

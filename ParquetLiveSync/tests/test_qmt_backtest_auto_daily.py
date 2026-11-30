@@ -210,5 +210,29 @@ class AutoDailyTests(unittest.TestCase):
         self.assertEqual(sdk.calls, 0)
 
 
+    def test_14_existing_incremental_plan_cannot_skip_an_earlier_day(self):
+        self._save_first_incremental()
+        future, sha = I.derive(self.work, date(2026, 12, 2),
+                                date(2026, 12, 2),
+                                clock=datetime(2026, 12, 2, 20, 0,
+                                               tzinfo=B.CN), minimum=1)
+        C._save_plan(self.work, future, sha)
+        with patch.object(B, "last_closed_day",
+                          return_value=date(2026, 12, 2)), \
+             patch.object(C, "run", return_value=self._status(complete=True)):
+            with self.assertRaisesRegex(ValueError, "AUTO_DAILY_NONCONTIGUOUS_WINDOW_MUST_NOT_SKIP_DATES"):
+                self._choose(datetime(2026, 12, 2, 20, 0, tzinfo=B.CN))
+
+    def test_15_later_plan_cannot_hide_earlier_incomplete_incremental(self):
+        self._save_first_incremental()
+        future, sha = I.derive(self.work, date(2026, 12, 1),
+                                date(2026, 12, 1),
+                                clock=self.clock1, minimum=1)
+        C._save_plan(self.work, future, sha)
+        with patch.object(C, "run", return_value=self._status(complete=False)):
+            with self.assertRaisesRegex(ValueError, "AUTO_DAILY_LATER_PLAN_BEFORE_EARLIER_COMPLETE"):
+                self._choose(self.clock1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -188,6 +188,26 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 
 新合成测试总计 **58 bulk + 17 overlay + 39 catchup + 8 stockday + 19 incremental = 141 项**。这些新测试**尚未收到 Windows 141/141 PASS**，只可陈述源码已经修复，不可把新的 141 项宣称为已通过。用户可继续使用新的固定代码快照运行 `run-qmt-backtest-incremental.ps1 -Mode resume -MaxBatches 134`：先测试 141 项，再读取最早未完成批次的真实下载尝试凭据；无意图才会首次下载，有意图只读 QMT cache 恢复，历史购买 Parquet/H5 不变。
 
+## 2026-11-30 用户实机完成 11 月 30 日全量 262 批增量
+
+用户提供的完整 Windows 日志（`粘贴的文本 (1)(20261130-145424).txt`）明确确认：
+
+- GitHub HTTPS fetch 已恢复，**141/141 离线测试 PASS**（58 bulk + 17 overlay + 39 catchup + 8 coverage + 19 incremental）。
+- 10/14～11/27 **首次历史 262/262 批**由真实 SHA 重新验收：**5,225 个固定证券**，**5,191** 只有已校准分钟分片、**34** 只隔离，**169,886** 完整 1min 股票日，**171,482** QMT 独立日线股票日，**943** 个独立 QMT 日线缺口。34 只隔离均由来源回执判定为 `NO_QUALIFIED_NATIVE_1MIN_STOCKDAYS`，**不是已经证实源文件 SHA 损坏**，其中可能还有长期停牌、退市/特殊状态或缓存源缺失，但不能在未核实上市日历前自行推断。
+- 11/28～11/30 的原始 1 日增量计划 SHA `e32173a6460abd2133286a5b22ca63046c7930573cc3d64d8beef5343eed0bea`。本次安全恢复开始时检查 `completed_batches_verified=128/262, next=128, next_batch_previous_download_attempt=False, safe_mode=FIRST_HISTORY_DOWNLOAD_NOT_PREVIOUSLY_ATTEMPTED`。确认上一次 QMT 日历网络 10054 在排他下载意图创建前发生，因此**安全进行第 128 批首次下载**。
+- 本次继续完成 **第 128～261 共 134 批（最后第 261 批仅 5 只）**，最终 `completed_batch_indices` 为没有遗漏的 128..261，`cache_download_batches=134`，`cache_only_recovery_batches=0`，`isolated_calibrated_stocks=66`（仅这 134 批新增隔离，不是 11/30 全部隔离股数）。收到 `QMT_NEXT_SESSION_INCREMENTAL_STAGE_FINISHED MODE=resume` 与 `market_files_written=false`。结合前已完成的 128 批，11/30 固定沪深A股 5,225只、**262/262 首轮股票处理批次全部完成**，无 QMT 历史批次重复下载。
+- 控制台日志第 254～259 批部分实时行被终端粘贴截断；虽然最终索引全覆盖，**11/30 累计校准股票数、独立日线缺口总数、全部隔离名单**仍必须由用户本机此日期窗口的 262 份 SHA/Parquet 回执只读统计，不能简单把 66 当成本日总隔离数，也不能因 `BATCH_COMPLETE` 称每股票日完整。原始购买 Parquet/H5 和旧物理 240 月仍无授权写入。
+
+### 新阶段：自动选择“下一个已收盘、未处理”的增量窗口
+
+新增 `qmt_backtest_auto_daily.py` 和 `run-qmt-backtest-auto-daily.ps1`，无需每天手工填写 `StartDate/EndDate`：
+
+- `--action plan` 与 PowerShell `-Mode plan` **不连接 QMT、不写缓存、不创建计划**；从不变的原始 SHA 股票计划、旧增量 SHA 日期计划和已完成批次回执推断下一未完成日期窗口，优先恢复 **较早的部分完成窗口**，拒绝手工跳过日期、重叠时间、不可识别计划、后日期窗口掩盖前期未完成数据和未收盘行情。
+- 本机 **2026-11-30 晚间**在 11/30 新窗口确认完整后，应输出 `NO_NEW_CLOSED_SESSION`；**2026-12-01 收盘后（保守时间门槛 16:30 北京时间）**，若当天为有效沪深交易日，则下一候选日期是 `2026-12-01～2026-12-01`。节假日只有 QMT 交易日历通过时才建计划，不伪造无效股日。
+- 明确 `--action run --download --allow-qmt-cache-mutation` 允许一次完整 262 批（5,225 固定沪深股票快照）。新窗口先作只读 QMT calendar preflight，再写 **私有、不可覆盖**计划及安全 QMT 241 原生 1m/独立 1d/回测校准 1min；遇错误停下；已有历史下载尝试则永远只读 cache 恢复，真正首次下载只针对没意图的批次。旧 11/30 或历史 262 批不会重下。
+- PowerShell **只读 `-Mode plan`** 包括第一次的 **156 项已编写但尚未在用户 Windows 验收**合成测试，以及两个已完成窗口的严格 SHA/股日汇总；之后 **`-Mode run`** 路径不再每天昂贵地重跑这 156 项与 2016/2026 历史全量 SHA，而是在每次选择增量日期时校验原始固定计划身份和现有增量窗口/待恢复窗口的 SHA 证据。尚未在 Windows 安装持久任务；推荐先通过新 `-Mode plan`，再决定是否配置 Windows 任务计划程序的每日定时执行，避免未经验证的自动写入。
+- 现阶段**只有固定 5,225 沪深快照的增量**：未包含新 IPO、BJ、历史退市完整证券，也尚未正式完成 QMT 原生日线的付费字段校准、BackTestPlatForm 读取联调和未全量分钟股日修复。新离线测试 **141 原测试 + 15 auto-daily 测试 = 156 项已提交，尚待实机通过**。
+
 ## 5. 已有证据 / 本轮交付状态（不可夸大）
 
 - 本机 Windows 此前已验：2026-09-30 购买版 241 根、QMT 2026-11-12 旧物理 240 根、2026-11-13 私有 QMT 21/5215 个股日已恢复并独立核验；该专项已不再是 P0 工作主线。

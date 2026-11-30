@@ -541,5 +541,92 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(result["native_1m_accepted_days"], 1)
 
 
+    def test_33_resume_untouched_batch_uses_first_history_download(self):
+        seen = []
+        def stage(*args, **kw):
+            seen.append(kw)
+            return {"accepted_shards": 1, "empty_shards": 0, "review_shards": 0}
+        with patch.object(C.O, "load_cal", return_value=({}, "mock-cal")), \
+             patch.object(C.B, "run", side_effect=stage), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH", "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            report = C.run(self.root, self.work, self.start, self.end,
+                           action="resume", download=True,
+                           allow_cache_mutation=True, reader=SDK(["600000.SH"]),
+                           minimum=1, emit=lambda _: None)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["action"], "stage")
+        self.assertTrue(seen[0]["download"])
+        self.assertEqual(report["cache_download_batches"], 1)
+        self.assertEqual(report["cache_only_recovery_batches"], 0)
+
+    def test_34_resume_attempted_batch_is_cache_only(self):
+        self._save_attempt()
+        seen = []
+        def stage(*args, **kw):
+            seen.append(kw)
+            return {"accepted_shards": 1, "empty_shards": 0, "review_shards": 0}
+        with patch.object(C.O, "load_cal", return_value=({}, "mock-cal")), \
+             patch.object(C.B, "run", side_effect=stage), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH", "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            report = C.run(self.root, self.work, self.start, self.end,
+                           action="resume", download=True,
+                           allow_cache_mutation=True, reader=SDK(["600000.SH"]),
+                           minimum=1, emit=lambda _: None)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["action"], "stage-cache")
+        self.assertFalse(seen[0]["download"])
+        self.assertEqual(report["cache_download_batches"], 0)
+        self.assertEqual(report["cache_only_recovery_batches"], 1)
+        self.assertFalse(report["qmt_history_download_called"])
+
+    def test_35_resume_already_completed_batch_skips_stage_entirely(self):
+        self._save_attempt()
+        with patch.object(C.O, "load_cal", return_value=({}, "mock-cal")), \
+             patch.object(C.B, "run", return_value={
+                 "accepted_shards": 1, "empty_shards": 0, "review_shards": 0}), \
+             patch.object(C.O, "build", return_value={
+                 "results": [{"stock": "600000.SH", "status": "CALIBRATED_PRIVATE_SHARD"}]}), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            C.run(self.root, self.work, self.start, self.end, action="recover",
+                  reader=SDK(["600000.SH"]), minimum=1, emit=lambda _: None)
+        with patch.object(C.O, "load_cal", return_value=({}, "mock-cal")), \
+             patch.object(C.B, "run", side_effect=AssertionError("DO_NOT_CALL_QMT")), \
+             patch.object(C.V, "audit", return_value=COVERAGE_STUB):
+            report = C.run(self.root, self.work, self.start, self.end,
+                           action="resume", download=True,
+                           allow_cache_mutation=True, reader=SDK(["600000.SH"]),
+                           minimum=1, emit=lambda _: None)
+        self.assertEqual(report["already_committed_batches_skipped"], 1)
+        self.assertEqual(report["completed_batch_indices"], [])
+        self.assertFalse(report["qmt_history_download_called"])
+
+    def test_36_run_never_retries_original_cache_download_attempt(self):
+        self._save_attempt()
+        with patch.object(C.O, "load_cal", return_value=({}, "mock-cal")), \
+             patch.object(C.B, "run", side_effect=AssertionError("DO_NOT_DOWNLOAD")):
+            with self.assertRaisesRegex(ValueError, "CATCHUP_PREVIOUS_DOWNLOAD_ATTEMPT_USE_RESUME"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="run", download=True, allow_cache_mutation=True,
+                      reader=SDK(["600000.SH"]), minimum=1,
+                      emit=lambda _: None)
+
+    def test_37_resume_rejects_corrupted_attempt_before_cache_mutation(self):
+        path = self._save_attempt()
+        doc = C.O._load(path)
+        doc["stocks"] = ["000001.SZ"]
+        path.write_bytes(B.canonical(doc))
+        with patch.object(C.O, "load_cal", return_value=({}, "mock-cal")), \
+             patch.object(C.B, "run", side_effect=AssertionError("DO_NOT_ACCESS_CACHE")):
+            with self.assertRaisesRegex(ValueError, "CATCHUP_RECOVERY_ATTEMPT_PROVENANCE_INVALID"):
+                C.run(self.root, self.work, self.start, self.end,
+                      action="resume", download=True, allow_cache_mutation=True,
+                      reader=SDK(["600000.SH"]), minimum=1,
+                      emit=lambda _: None)
+
+
 if __name__ == "__main__":
     unittest.main()

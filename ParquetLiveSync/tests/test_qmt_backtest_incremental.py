@@ -109,7 +109,7 @@ class IncrementalTests(unittest.TestCase):
     def test_08_calendar_empty_no_download(self):
         self._run(action="prepare")
         sdk = SDK()
-        with self.assertRaisesRegex(ValueError, "INCREMENTAL_WINDOW_HAS_NO_QMT_TRADING_SESSION"):
+        with self.assertRaisesRegex(ValueError, "BULK_QMT_CALENDAR_EMPTY"):
             self._run(action="run", download=True,
                       allow_cache_mutation=True, reader=sdk)
         self.assertEqual(sdk.days, 1)
@@ -185,6 +185,70 @@ class IncrementalTests(unittest.TestCase):
                          I.BASE_PLAN_SHA)
         self.assertTrue(document["incremental_overlay_only_not_paid_source"])
         self.assertEqual(result["source_original_plan_sha256"], I.BASE_PLAN_SHA)
+
+
+    def test_16_resume_must_be_explicitly_double_authorized(self):
+        with self.assertRaisesRegex(ValueError, "INCREMENTAL_RUN_NOT_AUTHORIZED"):
+            self._run(action="resume")
+        self.assertFalse(self.work.exists())
+
+    def test_17_resume_delegates_untouched_or_attempted_decision_to_catchup(self):
+        self._run(action="prepare")
+        sdk = SDK(["20261130"])
+        calls = []
+        def downstream(*args, **kwargs):
+            calls.append(kwargs)
+            if kwargs["action"] == "status":
+                return {"next_unfinished_batch_index": 128,
+                        "completed_batches_verified": 128}
+            return {"status": "PRIVATE_CATCHUP_BATCHES_PROCESSED",
+                    "cache_download_batches": 1,
+                    "cache_only_recovery_batches": 0,
+                    "market_files_written": False}
+        with patch.object(C, "run", side_effect=downstream):
+            result = self._run(action="resume", download=True,
+                               allow_cache_mutation=True, reader=sdk)
+        self.assertEqual(result["cache_download_batches"], 1)
+        self.assertEqual(calls[-1]["action"], "resume")
+        self.assertTrue(calls[-1]["download"])
+        self.assertTrue(calls[-1]["use_pinned_plan"])
+        self.assertEqual(calls[-1]["start_batch"], 128)
+        self.assertEqual(sdk.days, 1)
+
+    def test_18_incremental_readonly_calendar_10054_recovers(self):
+        self._run(action="prepare")
+        class FlakySDK(SDK):
+            def get_trading_dates(self, *a, **kw):
+                self.days += 1
+                if self.days == 1:
+                    raise RuntimeError('func:getTradingDatesByMarket, error:{ "error id" : 10054, "isNetError" : true }')
+                return ["20261130"]
+        sdk = FlakySDK()
+        with patch.object(B.time, "sleep", return_value=None), \
+             patch.object(C, "run", return_value={
+                 "next_unfinished_batch_index": None,
+                 "completed_batches_verified": 262}):
+            result = self._run(action="resume", download=True,
+                               allow_cache_mutation=True, reader=sdk)
+        self.assertEqual(sdk.days, 2)
+        self.assertEqual(result["status"],
+                         "INCREMENTAL_ALL_BATCHES_ALREADY_COMPLETED")
+        self.assertFalse(result["qmt_history_download_called"])
+
+    def test_19_incremental_10054_preflight_exhausted_before_any_download(self):
+        self._run(action="prepare")
+        class BrokenSDK(SDK):
+            def get_trading_dates(self, *a, **kw):
+                self.days += 1
+                raise RuntimeError('func:getTradingDatesByMarket, error:{ "error id" : 10054, "isNetError" : true }')
+        sdk = BrokenSDK()
+        with patch.object(B.time, "sleep", return_value=None), \
+             patch.object(C, "run", side_effect=AssertionError("NO_STAGE")):
+            with self.assertRaisesRegex(RuntimeError, "10054"):
+                self._run(action="resume", download=True,
+                          allow_cache_mutation=True, reader=sdk)
+        self.assertEqual(sdk.days, 3)
+        self.assertFalse((self.work / "attempts").exists())
 
 
 if __name__ == "__main__":

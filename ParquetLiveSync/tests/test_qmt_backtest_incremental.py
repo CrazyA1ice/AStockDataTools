@@ -115,10 +115,10 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(sdk.days, 1)
         self.assertFalse((self.work / "attempts").exists())
 
-    def test_09_nontrading_day_window_is_rejected(self):
+    def test_09_calendar_outside_incremental_window_is_rejected(self):
         self._run(action="prepare")
         sdk = SDK(["20261201"])
-        with self.assertRaisesRegex(ValueError, "INCREMENTAL_WINDOW_HAS_NO_QMT_TRADING_SESSION"):
+        with self.assertRaisesRegex(ValueError, "BULK_QMT_CALENDAR_OUT_OF_WINDOW"):
             self._run(action="run", download=True,
                       allow_cache_mutation=True, reader=sdk)
 

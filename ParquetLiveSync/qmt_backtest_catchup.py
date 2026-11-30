@@ -272,6 +272,15 @@ def status_pinned(work, start, end, plan, sha):
     B.require(calibrated_stock_shards + len(isolated_stocks)
               == verified_stock_shards,
               "CATCHUP_PROGRESS_STOCK_SHARD_COUNT_MISMATCH")
+    next_has_attempt = False
+    if first_missing is not None:
+        next_stocks = plan["batches"][first_missing]
+        attempt_path = B.batch_attempt_path(work, start, end, next_stocks)
+        B.require(not attempt_path.is_symlink(),
+                  "CATCHUP_NEXT_DOWNLOAD_ATTEMPT_LINKED")
+        if attempt_path.exists():
+            verify_recoverable_attempt(work, start, end, next_stocks)
+            next_has_attempt = True
     return {
         "status": "CATCHUP_VERIFIED_PRIVATE_PROGRESS_READONLY",
         "plan_sha256": sha,
@@ -280,6 +289,11 @@ def status_pinned(work, start, end, plan, sha):
         "completed_batches_verified": completed,
         "remaining_batches": len(plan["batches"]) - completed,
         "next_unfinished_batch_index": first_missing,
+        "next_unfinished_batch_download_attempt_exists": next_has_attempt,
+        "next_unfinished_safe_resume_mode": (
+            None if first_missing is None else
+            "CACHE_ONLY_RECOVERY" if next_has_attempt else
+            "FIRST_HISTORY_DOWNLOAD_NOT_PREVIOUSLY_ATTEMPTED"),
         "verified_native_1m_stockdays": complete_1m,
         "verified_independent_qmt_1d_stockdays": independent_1d,
         "verified_calibrated_1min_stockdays": calibrated_1m,

@@ -140,13 +140,15 @@ def parse_calendar(raw, start, end):
 
 
 
-def read_calendar_before_download(xtdata, start, end, *, pause=time.sleep):
+def read_calendar_before_download(xtdata, start, end, *, pause=None):
     """Only retry the READ-ONLY QMT trading-calendar call on known net reset.
 
     The first history cache write is guarded by an exclusive attempt file
     downstream, and this helper is always invoked BEFORE it is created.
     Do not retry the history download itself, even if its SDK raises 10054.
     """
+    if pause is None:
+        pause = time.sleep
     for retry in range(3):
         try:
             raw = xtdata.get_trading_dates(

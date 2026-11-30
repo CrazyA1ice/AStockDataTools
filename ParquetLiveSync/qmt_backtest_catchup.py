@@ -204,7 +204,9 @@ def explain_isolation(work, start, end, stock, old_reason):
     day = V._source(work, stock, start, end, "1d")
     minute_days = len(raw["accepted"]) if raw is not None else 0
     day_days = len(day["accepted"]) if day is not None else 0
-    if old_reason == "OVERLAY_RAW_SHA_INVALID" and minute_days == 0:
+    if old_reason == "OVERLAY_RAW_SHA_INVALID" and raw is None:
+        classification = "MISSING_NATIVE_1MIN_RECEIPT_REVIEW_REQUIRED"
+    elif old_reason == "OVERLAY_RAW_SHA_INVALID" and minute_days == 0:
         classification = "NO_QUALIFIED_NATIVE_1MIN_STOCKDAYS"
     elif old_reason == "OVERLAY_RAW_SHA_INVALID" and minute_days > 0:
         classification = "RAW_REFERENCE_MISMATCH_REVIEW_REQUIRED"

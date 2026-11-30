@@ -458,7 +458,7 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
             emit("QMT_BACKTEST_CATCHUP_STOP_REVIEW_REQUIRED=" + json.dumps({
                 "index": index, "reason": type(exc).__name__ + ": " + str(exc)[:180],
                 "qmt_cache_may_have_been_modified":
-                    download_this_batch or attempted,
+                    attempt_file.is_file(),
                 "download_attempt_exists_after_failure":
                     attempt_file.is_file(),
                 "do_not_auto_redownload": True,

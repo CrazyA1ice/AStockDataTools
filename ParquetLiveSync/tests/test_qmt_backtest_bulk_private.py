@@ -502,5 +502,48 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(second["review_shards"], 0)
 
 
+    def test_56_readonly_10054_calendar_retry_recovers_before_intent(self):
+        class SDK:
+            calls = 0
+            history_calls = 0
+            def get_trading_dates(self, *a, **kw):
+                self.calls += 1
+                if self.calls < 3:
+                    raise RuntimeError('func:getTradingDatesByMarket, error:{ "error id" : 10054, "isNetError" : true }')
+                return ["20261113"]
+            def download_history_data2(self, *a, **kw):
+                self.history_calls += 1
+        sdk = SDK()
+        with patch.object(B, "read_qmt", return_value={}), \
+             patch.object(B.time, "sleep", return_value=None) as sleep:
+            result = B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                           ["600000.SH"], action="stage", download=True,
+                           allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
+        self.assertEqual(sdk.calls, 3)
+        self.assertEqual(sdk.history_calls, 2)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(result["outcomes"], 2)
+        self.assertEqual(len(list((self.work / "attempts").glob("*.json"))), 1)
+
+    def test_57_three_10054_calendar_failures_never_make_attempt(self):
+        class SDK:
+            calls = 0
+            history_calls = 0
+            def get_trading_dates(self, *a, **kw):
+                self.calls += 1
+                raise RuntimeError('func:getTradingDatesByMarket, error:{ "error id" : 10054, "isNetError" : true }')
+            def download_history_data2(self, *a, **kw):
+                self.history_calls += 1
+        sdk = SDK()
+        with patch.object(B.time, "sleep", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "10054"):
+                B.run(Path(self.tmp.name), self.work, self.day, self.day,
+                      ["600000.SH"], action="stage", download=True,
+                      allow_cache_mutation=True, xtdata=sdk, emit=lambda _: None)
+        self.assertEqual(sdk.calls, 3)
+        self.assertEqual(sdk.history_calls, 0)
+        self.assertFalse((self.work / "attempts").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

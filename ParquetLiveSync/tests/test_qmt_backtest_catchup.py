@@ -481,9 +481,14 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(status["verified_stock_shards"], 2)
         self.assertEqual(status["calibrated_stock_shards"], 1)
         self.assertEqual(status["isolated_stock_shards"], 1)
-        self.assertEqual(status["isolated_stocks"], [
-            {"batch_index": 0, "stock": "600000.SH",
-             "reason": "MISSING_NATIVE_1MIN"}])
+        self.assertEqual(status["isolated_stock_shards"], 1)
+        self.assertEqual(len(status["isolated_stocks"]), 1)
+        self.assertEqual(status["isolated_stocks"][0]["stock"], "600000.SH")
+        self.assertEqual(status["isolated_stocks"][0]["batch_index"], 0)
+        self.assertEqual(status["isolated_stocks"][0]["reason"],
+                         "MISSING_NATIVE_1MIN")
+        self.assertEqual(status["isolated_stocks"][0]["category"],
+                         "OTHER_ISOLATION_REASON_REVIEW_REQUIRED")
 
     def test_30_status_rejects_unrecognized_calibrated_detail_state(self):
         plan, sha = C.make_plan(self.start, self.end, SDK(["600000.SH"]),
@@ -509,6 +514,31 @@ class CatchupTests(unittest.TestCase):
                       action="status", use_pinned_plan=True,
                       expected_plan_sha=sha, minimum=1,
                       emit=lambda _: None)
+
+
+    def test_31_isolate_empty_native_source_not_mislabeled_corrupt_sha(self):
+        dummy = {"accepted": [], "rejected": {"2026-11-30": "NO_SOURCE_ROWS"}}
+        with patch.object(C.V, "_source", side_effect=[dummy, {
+            "accepted": ["2026-11-30"], "rejected": {}}]):
+            result = C.explain_isolation(
+                self.work, self.start, self.end, "600000.SH",
+                "OVERLAY_RAW_SHA_INVALID")
+        self.assertEqual(result["category"],
+                         "NO_QUALIFIED_NATIVE_1MIN_STOCKDAYS")
+        self.assertEqual(result["native_1m_accepted_days"], 0)
+        self.assertEqual(result["qmt_independent_1d_observed_days"], 1)
+        self.assertEqual(result["native_1m_rejection_examples"],
+                         {"2026-11-30": "NO_SOURCE_ROWS"})
+
+    def test_32_isolate_nonempty_native_with_sha_reason_stays_review(self):
+        dummy = {"accepted": ["2026-11-30"], "rejected": {}}
+        with patch.object(C.V, "_source", side_effect=[dummy, None]):
+            result = C.explain_isolation(
+                self.work, self.start, self.end, "600000.SH",
+                "OVERLAY_RAW_SHA_INVALID")
+        self.assertEqual(result["category"],
+                         "RAW_REFERENCE_MISMATCH_REVIEW_REQUIRED")
+        self.assertEqual(result["native_1m_accepted_days"], 1)
 
 
 if __name__ == "__main__":

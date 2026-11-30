@@ -193,6 +193,31 @@ def verify_completed_batch(work, start, end, plan_sha, plan_file,
     return coverage
 
 
+def explain_isolation(work, start, end, stock, old_reason):
+    """Classify an isolated stock using authenticated raw local evidence.
+
+    Historically an absent empty minute Parquet was reported as
+    OVERLAY_RAW_SHA_INVALID. This can mean 0 accepted minutes, NOT corrupt
+    physical bytes. Never rewrite historic receipts or fabricate market data.
+    """
+    raw = V._source(work, stock, start, end, "1m")
+    day = V._source(work, stock, start, end, "1d")
+    minute_days = len(raw["accepted"]) if raw is not None else 0
+    day_days = len(day["accepted"]) if day is not None else 0
+    if old_reason == "OVERLAY_RAW_SHA_INVALID" and minute_days == 0:
+        classification = "NO_QUALIFIED_NATIVE_1MIN_STOCKDAYS"
+    elif old_reason == "OVERLAY_RAW_SHA_INVALID" and minute_days > 0:
+        classification = "RAW_REFERENCE_MISMATCH_REVIEW_REQUIRED"
+    else:
+        classification = "OTHER_ISOLATION_REASON_REVIEW_REQUIRED"
+    return {"category": classification,
+            "native_1m_accepted_days": minute_days,
+            "qmt_independent_1d_observed_days": day_days,
+            "native_1m_rejection_examples":
+                dict(list(raw["rejected"].items())[:6]) if raw else {},
+            "official_listing_or_suspension_not_proven": True}
+
+
 def status_pinned(work, start, end, plan, sha):
     """Read-only SHA-checkpoint roll-up; no QMT connection or history download."""
     folder = B.check_work(work) / "coverage"
@@ -233,9 +258,12 @@ def status_pinned(work, start, end, plan, sha):
                                     "REUSED_CALIBRATED"):
                 calibrated_stock_shards += 1
             elif detail["status"] == "ISOLATED":
+                original_reason = str(detail.get("reason", "NO_REASON"))[:180]
                 isolated_stocks.append({
                     "batch_index": i, "stock": detail["stock"],
-                    "reason": str(detail.get("reason", "NO_REASON"))[:180],
+                    "reason": original_reason,
+                    **explain_isolation(work, start, end, detail["stock"],
+                                        original_reason),
                 })
             else:
                 B.require(False, "CATCHUP_PROGRESS_UNKNOWN_CALIBRATION_STATUS")
@@ -259,6 +287,12 @@ def status_pinned(work, start, end, plan, sha):
         "calibrated_stock_shards": calibrated_stock_shards,
         "isolated_stock_shards": len(isolated_stocks),
         "isolated_stocks": isolated_stocks,
+        "isolated_no_qualified_minute_stocks": sum(
+            x["category"] == "NO_QUALIFIED_NATIVE_1MIN_STOCKDAYS"
+            for x in isolated_stocks),
+        "isolated_raw_reference_review_stocks": sum(
+            x["category"] == "RAW_REFERENCE_MISMATCH_REVIEW_REQUIRED"
+            for x in isolated_stocks),
         "calibrated_1min_gap_stockdays_in_completed_batches":
             expected_stockdays_if_continuously_listed - calibrated_1m,
         "qmt_1d_gap_stockdays_in_completed_batches": day_holes,

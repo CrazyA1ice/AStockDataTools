@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import time
 
 FORMAT = "qmt_bulk_backtest_private_native_stage_v1"
 FIELDS = ("open", "high", "low", "close", "volume", "amount")
@@ -136,6 +137,32 @@ def parse_calendar(raw, start, end):
         result.add(day)
     require(result, "BULK_QMT_CALENDAR_EMPTY")
     return sorted(result)
+
+
+
+def read_calendar_before_download(xtdata, start, end, *, pause=time.sleep):
+    """Only retry the READ-ONLY QMT trading-calendar call on known net reset.
+
+    The first history cache write is guarded by an exclusive attempt file
+    downstream, and this helper is always invoked BEFORE it is created.
+    Do not retry the history download itself, even if its SDK raises 10054.
+    """
+    for retry in range(3):
+        try:
+            raw = xtdata.get_trading_dates(
+                "SH", start_time=start.strftime("%Y%m%d"),
+                end_time=end.strftime("%Y%m%d"), count=-1)
+            return parse_calendar(raw, start, end)
+        except RuntimeError as exc:
+            message = str(exc)
+            network_reset = ("10054" in message or
+                             '"isNetError" : true' in message or
+                             '"isNetError": true' in message)
+            if not network_reset or retry == 2:
+                raise
+            pause(1 + retry)
+    raise AssertionError("BULK_UNREACHABLE_CALENDAR_RETRY")
+
 
 
 def eligible_minute_days(rows, calendar):
@@ -502,9 +529,7 @@ def run(root, work, start, end, codes, *, action="plan",
             "BULK_STAGE_REQUIRES_DOWNLOAD_AUTH")
     require(action != "stage-cache" or not download,
             "BULK_STAGE_CACHE_MUST_BE_READONLY")
-    calendar = parse_calendar(xtdata.get_trading_dates(
-        "SH", start_time=start.strftime("%Y%m%d"),
-        end_time=end.strftime("%Y%m%d"), count=-1), start, end)
+    calendar = read_calendar_before_download(xtdata, start, end)
     if action == "stage":
         require(hasattr(xtdata, "download_history_data2"),
                 "BULK_QMT_BATCH_DOWNLOAD_API_MISSING")

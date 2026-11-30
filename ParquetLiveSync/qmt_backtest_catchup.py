@@ -309,12 +309,15 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
         max_batches=1, download=False, allow_cache_mutation=False,
         reader=None, minimum=4000, expected_plan_sha=None,
         use_pinned_plan=False, emit=print):
-    B.require(action in ("plan", "status", "run", "recover"), "CATCHUP_ACTION_UNKNOWN")
-    B.require(not download or (action == "run" and allow_cache_mutation),
+    B.require(action in ("plan", "status", "run", "recover", "resume"),
+              "CATCHUP_ACTION_UNKNOWN")
+    B.require(not download or (action in ("run", "resume")
+                               and allow_cache_mutation),
               "CATCHUP_DOWNLOAD_EXPLICIT_TWO_FLAGS")
     B.require(not allow_cache_mutation or download,
               "CATCHUP_MUTATION_FLAG_UNPAIRED")
-    B.require(action != "run" or (download and allow_cache_mutation),
+    B.require(action not in ("run", "resume") or
+              (download and allow_cache_mutation),
               "CATCHUP_RUN_DOWNLOAD_NOT_AUTHORIZED")
     B.require(type(start_batch) is int and start_batch >= 0
               and type(max_batches) is int and 1 <= max_batches <= 500,
@@ -344,6 +347,7 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
                  / f"catchup-{start:%Y%m%d}-{end:%Y%m%d}.json")
     verified_calibration = O.load_cal(root, work)
     completed, already, isolated = [], 0, 0
+    cache_download_batches, cache_recovery_batches = 0, 0
     folder = _folder(work)
     for index in range(start_batch,
                        min(start_batch + max_batches, len(plan["batches"]))):
@@ -364,18 +368,35 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
                 "no_redownload": True,
             }, sort_keys=True))
             continue
-        if action == "recover":
-            # Check the one-time attempt BEFORE any stage-cache write. An
-            # unattempted batch must stay pristine for its future download.
+        # 'resume' is the safe operator workflow after an SDK interruption:
+        # if a prior exclusive attempt exists, CACHE-ONLY recovery is used;
+        # if none exists, it is safe to initiate the first QMT download.
+        # 'run' remains fail-closed on any prior uncommitted attempt.
+        attempt_file = B.batch_attempt_path(work, start, end, stocks)
+        B.require(not attempt_file.is_symlink(),
+                  "CATCHUP_DOWNLOAD_ATTEMPT_SYMLINK")
+        attempted = attempt_file.exists()
+        if attempted:
+            B.require(attempt_file.is_file(),
+                      "CATCHUP_DOWNLOAD_ATTEMPT_UNSAFE")
+            if action == "run":
+                B.require(False, "CATCHUP_PREVIOUS_DOWNLOAD_ATTEMPT_USE_RESUME")
             verify_recoverable_attempt(work, start, end, stocks)
+        elif action == "recover":
+            B.require(False, "CATCHUP_RECOVERY_REQUIRES_EXISTING_DOWNLOAD_ATTEMPT")
+        download_this_batch = action != "recover" and not attempted
+        stage_action = "stage" if download_this_batch else "stage-cache"
         emit("QMT_BACKTEST_CATCHUP_BATCH_START=" + json.dumps({
             "index": index, "batch_size": len(stocks),
-            "action": action, "cache_download_allowed": bool(download),
+            "action": action, "stage_action": stage_action,
+            "prior_download_attempt": attempted,
+            "cache_download_allowed": download_this_batch,
         }, sort_keys=True))
         try:
             staged = B.run(root, work, start, end, stocks,
-                           action="stage" if action == "run" else "stage-cache",
-                           download=download, allow_cache_mutation=allow_cache_mutation,
+                           action=stage_action,
+                           download=download_this_batch,
+                           allow_cache_mutation=download_this_batch,
                            xtdata=reader, emit=emit)
             overlay = O.build(root, work, start, end, stocks,
                               calibrated_context=verified_calibration)
@@ -395,7 +416,7 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
                 "index": index, "stocks": stocks, "plan_sha256": sha,
                 "plan_file_sha256": B.sha_file(plan_file),
                 "window": [str(start), str(end)],
-                "cache_history_download_called": bool(download),
+                "cache_history_download_called": download_this_batch,
                 "native_shards_accepted": staged["accepted_shards"],
                 "native_shards_empty": staged["empty_shards"],
                 "native_shards_review": staged["review_shards"],
@@ -420,6 +441,8 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
             B._write_once(output, B.canonical(batch_report))
             completed.append(index)
             isolated += bad
+            cache_download_batches += int(download_this_batch)
+            cache_recovery_batches += int(not download_this_batch)
             emit("QMT_BACKTEST_CATCHUP_BATCH_COMPLETE=" + json.dumps({
                 "index": index, "calibrated_1m_stocks": count,
                 "isolated": bad,
@@ -434,9 +457,12 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
         except Exception as exc:
             emit("QMT_BACKTEST_CATCHUP_STOP_REVIEW_REQUIRED=" + json.dumps({
                 "index": index, "reason": type(exc).__name__ + ": " + str(exc)[:180],
-                "qmt_cache_may_have_been_modified": action == "run",
+                "qmt_cache_may_have_been_modified":
+                    download_this_batch or attempted,
+                "download_attempt_exists_after_failure":
+                    attempt_file.is_file(),
                 "do_not_auto_redownload": True,
-                "recovery_action": "recover",
+                "safe_recovery_action": "resume",
                 "market_files_written": False,
             }, sort_keys=True))
             raise
@@ -444,7 +470,9 @@ def run(root, work, start, end, *, action="plan", start_batch=0,
             "plan_sha256": sha, "completed_batch_indices": completed,
             "already_committed_batches_skipped": already,
             "isolated_calibrated_stocks": isolated,
-            "qmt_history_download_called": bool(download),
+            "cache_download_batches": cache_download_batches,
+            "cache_only_recovery_batches": cache_recovery_batches,
+            "qmt_history_download_called": cache_download_batches > 0,
             "market_files_written": False,
             "sector_is_current_snapshot_not_historical_universe": True}
 
@@ -457,7 +485,7 @@ def main(argv=None):
                     default=date(2026, 10, 14))
     ap.add_argument("--end", type=date.fromisoformat,
                     default=date(2026, 11, 27))
-    ap.add_argument("--action", choices=("plan", "status", "run", "recover"), default="plan")
+    ap.add_argument("--action", choices=("plan", "status", "run", "recover", "resume"), default="plan")
     ap.add_argument("--start-batch", type=int, default=0)
     ap.add_argument("--max-batches", type=int, default=1)
     ap.add_argument("--expected-plan-sha256")

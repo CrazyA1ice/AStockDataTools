@@ -246,6 +246,16 @@ def summary(old, pinned, overlay, month, old_sha, source_identity,
     union = pinned | overlay
     missing = expected - union
     shared = pinned & overlay
+    # BJ is not covered by the three-category QMT paid 241 anchor calibration.
+    # The missing stockdays must be broken down by market before safe recovery.
+    def market(stock):
+        prefix = stock[:2]
+        require(prefix in ("SH", "SZ", "BJ") and len(stock) == 8,
+                "REPAIR_INVALID_LEGACY_SYMBOL_CATEGORY")
+        return prefix
+    market_gaps = Counter(market(stock) for _, stock in missing)
+    market_old = Counter(market(stock) for _, stock in expected)
+    market_covered = Counter(market(stock) for _, stock in union)
     days = sorted({x[0] for x in expected})
     details = []
     for day in days:
@@ -259,6 +269,7 @@ def summary(old, pinned, overlay, month, old_sha, source_identity,
             "verified_bulk_overlay_241_source_stockdays": len(overlay_s),
             "union_private_241_stockdays": len(pinned_s | overlay_s),
             "missing_distinct_0930_stockdays": len(gap),
+            "missing_by_market": dict(Counter(market(stock) for stock in gap)),
             "missing_stocks_first_12": gap[:12],
             "ambiguous_two_sources_not_compared": len(pinned_s & overlay_s),
         })
@@ -271,6 +282,9 @@ def summary(old, pinned, overlay, month, old_sha, source_identity,
         "pinned_241_candidate_stockdays": len(pinned),
         "bulk_overlay_241_candidate_stockdays": len(overlay),
         "source_241_stockdays_union": len(union),
+        "old_stockdays_by_market": dict(market_old),
+        "covered_241_stockdays_by_market": dict(market_covered),
+        "missing_241_stockdays_by_market": dict(market_gaps),
         "missing_real_241_stockdays": len(missing),
         "double_source_stockdays_require_value_comparison": len(shared),
         "unreviewed_2026_10_early_baseline_stockdays_not_counted": (

@@ -256,3 +256,21 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 - `qmt_1m_pipeline.py` 已有历史抓取、按股收据、9/30 校准、批量限额、私有 Parquet 的可复用代码；`update_market.py` / `market_all_cycles.py` 现有正式 240 月和 241 契约保护，不得绕过旧月迁移门禁来强行写正式市场。
 - **本分支必须区分**：已提交的新工具代码/离线合成测试、已在用户 Windows 运行的测试、真实 QMT 补源和已供回测的实际数据文件。只有后两项出现相应本机回执后，才报告“历史回填成功”或“回测数据库完成”。
 - 新的批量私有入口应默认只读；任何 `--stage` 写本项目私有目录而不是 `D:/stock`。使用 QMT API 只会变更用户自己客户端缓存，不能承诺 QMT 自身日志/缓存绝对零副作用。
+
+
+## 2026-12-01：按唯一 241 物理 Parquet 目标启动安全修复（未执行生产替换）
+
+用户实机明确统计真实 `D:/stock/AllCycleAStockData/1min`：2026-09 共 118,454 个股票日，**241=118,454 / 240=0 / 全部有09:30**；2026-10 共 89,980 股票日，**240=89,980 / 241=0 / 无09:30**；2026-11 共 99,098 股票日，**240=99,098 / 241=0 / 无09:30**。这比之前的有限 09/30 样本更强地证明 2026-09 原购买 Parquet 的 241 口径以及 10/11 旧月的 240 口径。用户已经将 Windows `AStockDataTools-ParquetLiveSync` 禁用，返回 `Disabled`。代码仓库不可替代本机任务状态核对。
+
+已经存在的 241 入库引擎修正（`update_market.normal_qmt_day` / `market_month_storage.adapt_native_241_private` / `market_derived_cycles.aggregate_stock_day`）以购入 241 格点为准；但现存 10/11 旧月账本不允许就地追加或误当作 241。新增下列实际代码：
+
+1. `ParquetLiveSync/install-schedule.ps1`：**Install** 时若看到 2026-10/11 物理分钟月文件，而正式 `market_update/commits.json` 缺失或对应月份没有 `purchased_241_opening_plus_240_end_v2` 契约，立即抛出 `MARKET_SCHEDULE_PAID_241_MIGRATION_REQUIRED_MONTH_...`，不能复活错误 20:05 任务；Status/Remove 不变，只有一个原有任务。模拟调度测试补充旧月阻断场景。
+2. `ParquetLiveSync/paid241_repair_inventory_readonly.py`：针对 10、11 月**真实 240 物理文件 + 原正式提交 SHA/日期/每股240准确格点**，与旧 SHA 固定的 10/14–11/12 私有 QMT 241 月桥接和新增校准 241 QMT overlay 的每文件 SHA+完整 241 网格（含09:30）逐股日交集，输出按日来源覆盖、双来源待值比较和真实未覆盖股日；原旧物理 SHA 扫描前后复验。10/01–13 的原有购买/H5基线**暂未算作 241 来源**，不能从没有审计过的旧240记录自动认定补全。无下载，无补零、无写入、无迁移 Apply，永远标记 `physical_month_replacement_authorized=false`。
+3. `tests/test_paid241_repair_inventory_readonly.py`：新增 12 个合成格点和缺口、重复键、二重来源、非生产写入门控测试。旧 `test_install_schedule_mock.ps1` 新增原月存在则不能重装场景；不是对真实 Windows 数据的验收。
+
+目前任何 241 私有来源即使覆盖 100%，仍需按股票日将 QMT 241（独立09:30及六字段量纲）与已独立认证的官方DAY、原购买付费9月时间/数量单位、旧240折叠内存视图差异核对，处理两个来源重叠，不允许从240虚构09:30。形成完整候选并备份旧 SHA 月后才可设计原子切换与回滚，且随后重新核算派生八周期。**本阶段在 GitHub 改代码，未运行 Windows 合成测试或本地数据源清单，未完成 10/11 物理修复，原定时任务仍保持禁用。**
+
+### Windows 唯一的下一阶段验收入口
+
+在独立固定 SHA worktree 运行新 12 项及单任务安装 mock，再运行只读真实来源清单。真实源路径是主仓库的 `ParquetLiveSync/work`，不能错误地指向 detached worktree 的空目录。需要从结果明确逐月 `missing_real_241_stockdays` 和 `double_source_stockdays_require_value_comparison`，再决定每股缺源补取与候选物理月构建。不可把完成清单审计等同于生产 Parquet 已被修复。
+

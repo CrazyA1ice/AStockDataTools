@@ -157,7 +157,7 @@ def _raw_one(work, code, start, end, period):
     return path, receipt
 
 
-def _validate_paid_minute(table, code):
+def _validate_paid_minute(table, code, *, historical_gap_repair=False):
     from qmt_1m_pipeline import PRIVATE_SCHEMA
     import local_layout as L
     B.require(table.schema == PRIVATE_SCHEMA and table.num_rows > 0
@@ -168,7 +168,9 @@ def _validate_paid_minute(table, code):
     grouped = defaultdict(list)
     for row in rows:
         stamp = datetime.fromtimestamp(int(row["ts"]) / 1000, B.CN)
-        B.require(row["symbol"] == sym and stamp.date() >= CUTOVER,
+        allowed_day = (date(2026, 10, 8) <= stamp.date() <= date(2026, 10, 13)
+                       if historical_gap_repair else stamp.date() >= CUTOVER)
+        B.require(row["symbol"] == sym and allowed_day,
                   "OVERLAY_SOURCE_SYMBOL_OR_DATE_INVALID")
         grouped[stamp.date()].append(row)
     B.require(len(grouped) * 241 == len(rows),
@@ -212,7 +214,8 @@ def build(root, work, start, end, codes, *, calibrated_context=None,
                       "OVERLAY_STOCK_CATEGORY_NOT_CALIBRATED")
             source, rec = _raw_one(work, code, start, end, "1m")
             source_table = pq.read_table(source)
-            grouped = _validate_paid_minute(source_table, code)
+            grouped = _validate_paid_minute(
+                source_table, code, historical_gap_repair=historical_gap_repair)
             B.require(sorted(str(d) for d in grouped) ==
                       rec["coverage"]["accepted_days"]
                       and all(start <= d <= end for d in grouped)
@@ -231,7 +234,8 @@ def build(root, work, start, end, codes, *, calibrated_context=None,
                 for field in PRIVATE_SCHEMA
             ]
             adapted = pa.Table.from_arrays(columns, schema=PRIVATE_SCHEMA)
-            _validate_paid_minute(adapted, code)
+            _validate_paid_minute(adapted, code,
+                                  historical_gap_repair=historical_gap_repair)
             stem = _stem(code, start, end)
             path = directory / (stem + ".parquet")
             rec_path = directory / (stem + ".receipt.json")

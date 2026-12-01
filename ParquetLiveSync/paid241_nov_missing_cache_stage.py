@@ -27,12 +27,13 @@ MONTH = "2026-11"
 BATCH = 20
 
 
-def jobs_for_missing(old, pinned, overlays, *, limit=BATCH):
+def jobs_for_missing(old, pinned, overlays, *, limit=BATCH, month=MONTH):
     """Pure deterministic daily batch plan for genuinely uncovered SH/SZ keys."""
     I.require(type(limit) is int and 1 <= limit <= BATCH,
               "NOV_CACHE_BATCH_LIMIT_INVALID")
-    I.require(all(key[0].startswith(MONTH) for key in old),
-              "NOV_CACHE_OLD_KEYS_OUTSIDE_NOV")
+    I.require(month in ("2026-10", "2026-11") and
+              all(key[0].startswith(month) for key in old),
+              "NOV_CACHE_OLD_KEYS_OUTSIDE_MONTH")
     missing = sorted(old - (pinned | overlays))
     unsupported = [key for key in missing
                    if key[1][:2] not in ("SH", "SZ") or len(key[1]) != 8]
@@ -74,13 +75,15 @@ def make_plan(root, workspace, stage, work):
     }
 
 
-def cache_one(root, work, day, codes, *, reader, calibration, emit=print):
+def cache_one(root, work, day, codes, *, reader, calibration,
+              historical_gap_repair=False, emit=print):
     """Single <=20-code local QMT query, save ONLY actually complete 241 days."""
     import qmt_backtest_bulk_private as B
     import qmt_backtest_calibrated_overlay as O
     from qmt_1m_probe import normalize_frame
     actual = date.fromisoformat(day)
-    B.requested_window(actual, actual)
+    B.requested_window(actual, actual,
+                       historical_gap_repair=historical_gap_repair)
     codes = B.stock_list(codes)
     calendar = B.read_calendar_before_download(reader, actual, actual)
     I.require(calendar == [actual], "NOV_CACHE_QMT_CALENDAR_DISAGREES_LEDGER")
@@ -106,7 +109,8 @@ def cache_one(root, work, day, codes, *, reader, calibration, emit=print):
                           ("PRIVATE_NATIVE_STAGE_VERIFIED", "REUSED_SHA_VERIFIED"),
                           "NOV_CACHE_NATIVE_STAGE_UNEXPECTED")
                 overlay = O.build(root, work, actual, actual, [code],
-                                  calibrated_context=calibration)
+                                  calibrated_context=calibration,
+                                  historical_gap_repair=historical_gap_repair)
                 valid = [x for x in overlay["results"]
                          if x["stock"] == code and x["status"] in
                          ("CALIBRATED_PRIVATE_SHARD", "REUSED_CALIBRATED")]

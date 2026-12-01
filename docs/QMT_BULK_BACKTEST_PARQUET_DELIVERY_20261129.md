@@ -320,3 +320,21 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 对重叠 SHA QMT 两源的 241/241 六字段比较，修复了原12股日/月按列表顺序偏向 SH600000：现在 `--max-stockdays 12` 表示**每只股票每个月最多12日**，默认3锚点 6 字段可同时覆盖 SH_OTHER/SZ/STAR；`0` 表示三只指定股票每月全部重叠日期。新增2项合成检查，新专项共 **12** 项，尚待 Windows 实跑。库存市场缺口分类专项现在 **14** 项；三专项共 **35** 项。原先用户已通过的10项单元测试、24股日真实零差异仍有效，不能算作这35项已过。
 
 所有本次新代码仍为只读，定时任务已由用户禁用但没有自动重启，正式月Parquet没有动。后续实测一律固定Git SHA，先跑35项再运行原基线四日库存/三锚点所有交集/SH-SZ-BJ缺口分类。
+
+## 2026-12-01：不再反复只读普查，新增“只补缺口”的真实 241 缓存私有恢复入口
+
+用户 Windows 固定 SHA `eb7eed7496862e59641219bbfe65a108374c19a4` 已实际验证：
+
+- 14+9+12=**35/35** 合成测试通过；`REPAIR_PHASE2_RESULTS OCT_BASELINE=0 OVERLAP_VALUES=0 INVENTORY=0`。原正式 2026-10/11 月 SHA 与账本核验未漂移。
+- 2026-10-08/09/12/13 原 **ASOF_20261013** 来源的 **22,191 股票日全为240根**，无任何独立09:30；SH=9258，SZ=11577，BJ=1356；无完整241、残缺、重复或没有源的股票日。不能直接拿 ASOF 旧240“补”独立09:30。
+- SH600000、SZ000001、SH688001 三个购买版校准类别的两套 241 候选，10月39+11月27=**66股票日**六字段每分钟差异全0。是小范围三类别实测，不意味着113035重叠股日全市场完全一致。
+- 11月现存缺口**475股票日**（SH171、SZ304），不是BJ问题；11/13余82股日，其余主要为少量股票跨多个交易日反复不在既有bulk overlay中。继续避免不必要的全市场重下载。
+
+**新增可执行代码（还未在用户实机测试/运行）：**
+
+1. `paid241_nov_missing_cache_stage.py`：从 SHA-pinned 11月旧240物理月、既有校准241桥接、已有bulk overlay的真实股票日集合，准确选择仅缺失的11月沪深股票日，按日期及每批<=20只分组。显式 `--action cache-stage` 时只调用 QMT `get_market_data_ex` 读取**当前**缓存，不调用历史下载；仅当某股票日所有241分钟真实存在且OHLCVA满足既有合法性门，使用项目原有 `B.save_private` + `O.build` 保存独占SHA回执的原生241及购买校准私有候选。无行/残缺严格不写伪空收据，可供之后单独下载补源；重跑先重新计算缺口，不接受非零旧批次偏移。正式月、正式 ledger/H5 不写。
+2. `paid241_oct_early_missing_cache_stage.py`：同样精确选取10/08,09,12,13原 ASOF 240 的**SH/SZ**缺口，用仅在指定 `historical_gap_repair=True` 的早期十月四日例外读取QMT完整241并私有校准；`qmt_backtest_bulk_private.requested_window` 的原日常最早10/14默认**完全不变**，且例外不可能把10/07或10/14与历史窗口混合；`qmt_backtest_calibrated_overlay._validate_paid_minute` 的默认cutover行为亦不变。BJ **1356股票日明确隔离**，因为只有SZ/SH/科创板三个已量测校准锚点，没有BJ来源单位认证。不能错误把BJ归为SH_OTHER。
+3. 两套共**25项新合成测试**（Nov13 + Oct12）待用户Windows实测。还应跑原 `test_qmt_backtest_bulk_private.py`、`test_qmt_backtest_calibrated_overlay.py` 两套老回归，因为本阶段小范围新增显式历史窗口旗标。代码默认 `plan` 完全不请求QMT/不写任何东西。带 `--action cache-stage` 则**只写当前仓库私有 `ParquetLiveSync/work/qmt_backtest_bulk/shards` 与 `overlay` 的新候选**，不写正式 Parquet/H5；是唯一241正式库修复的临时候选，不建立额外长期生产数据库。取得241时间格不等于已做独立DAY/原购买源每股票价值认证。
+
+迁移真正规划：如果这轮缓存命中，重新运行 `paid241_repair_inventory_readonly.py` 查看 475+20835 SH/SZ 缺口减少多少；剩下的SH/SZ依原旧月股票/日名单**定点**QMT API历史补取，须先独立登记QMT缓存预镜像/失败重试策略；BJ先取得原购买BJ 241锚点的数值量纲验收，否则不能自动入库。只有所有原旧股日全241、六字段/正式DAY校验、派生周期校验、原月备份+回滚与事务替换测试完成才允许原物理240月改为241。现阶段两原月 SHA仍未写，20:05任务 Disabled。
+

@@ -71,13 +71,13 @@ def _days(table, symbol, month):
     return result
 
 
-def _bridge(root, stage, symbol, month):
+def _bridge(root, stage, symbol, month, *, plan=None):
     import local_layout as L
     import qmt_1m_private_month_bridge as B
     import pyarrow.parquet as pq
     # I.pinned_bridge_sources independently pins BOTH source month SHA files,
     # authenticates plans and immutable receipt identity.
-    plan = B.resolve(root, stage, progress=lambda _: None)
+    plan = plan if plan is not None else B.resolve(root, stage, progress=lambda _: None)
     file = Path(stage) / B.TARGET / (month + ".parquet")
     receipt = B._json(file.with_suffix(".receipt.json"))
     I.require(receipt.get("identity_sha256") == plan["identity_sha256"],
@@ -116,14 +116,15 @@ def _bridge(root, stage, symbol, month):
     return output
 
 
-def _overlay(root, work, symbol, month):
+def _overlay(root, work, symbol, month, *, calibration=None):
     import local_layout as L
     import qmt_backtest_bulk_private as B
     import qmt_backtest_calibrated_overlay as O
     from qmt_1m_pipeline import PRIVATE_SCHEMA
     import pyarrow.parquet as pq
     work = B.check_work(work)
-    cal, cal_sha = O.load_cal(root, work)
+    cal, cal_sha = (calibration if calibration is not None
+                    else O.load_cal(root, work))
     folder = work / "overlay" / "1min"
     I.require(folder.is_dir() and not folder.is_symlink(),
               "OVERLAP_BULK_OVERLAY_DIRECTORY_MISSING")
@@ -188,6 +189,10 @@ def run(root, stage, bulk_work, symbols, max_stockdays=12):
     codes = [B.normal_stock(item) for item in symbols]
     I.require(codes and len(codes) == len(set(codes)),
               "OVERLAP_STOCK_SELECTION_INVALID")
+    import qmt_1m_private_month_bridge as Q
+    import qmt_backtest_calibrated_overlay as O
+    plan = Q.resolve(root, stage, progress=lambda _: None)
+    calibration = O.load_cal(root, bulk_work)
     planned = 0
     compared = 0
     mismatch_stockdays = 0
@@ -195,16 +200,19 @@ def run(root, stage, bulk_work, symbols, max_stockdays=12):
     by_month = {}
     for month in I.MONTHS:
         results = []
+        month_compared = 0
         for code in codes:
             symbol = L.normal_symbol(code)
-            original = _bridge(root, stage, symbol, month)
-            candidate = _overlay(root, bulk_work, symbol, month)
+            original = _bridge(root, stage, symbol, month, plan=plan)
+            candidate = _overlay(root, bulk_work, symbol, month,
+                                 calibration=calibration)
             shared = sorted(set(original) & set(candidate))
             for day in shared:
-                if max_stockdays and compared >= max_stockdays:
+                if max_stockdays and month_compared >= max_stockdays:
                     break
                 report = compare(symbol, day, original[day], candidate[day])
                 compared += 1
+                month_compared += 1
                 if any(report.values()):
                     mismatch_stockdays += 1
                 defects.update(report)
@@ -213,21 +221,19 @@ def run(root, stage, bulk_work, symbols, max_stockdays=12):
                                 "all_six_fields_match_within_strict_tolerance":
                                     not any(report.values())})
             planned += len(shared)
-            if max_stockdays and compared >= max_stockdays:
+            if max_stockdays and month_compared >= max_stockdays:
                 break
         by_month[month] = {"stockdays_compared": len(results),
                            "stockdays_with_any_mismatch": sum(
                                any(x["mismatched_minute_bars"].values())
                                for x in results),
                            "sampled_details": results[:12]}
-        if max_stockdays and compared >= max_stockdays:
-            break
     I.require(compared > 0, "OVERLAP_NO_SHARED_241_STOCKDAYS")
     return {"format": FORMAT,
             "status": "OVERLAP_VALUES_DIAGNOSTIC_ONLY",
-            "scope": "SELECTED_STOCKS_AND_BOUNDED_OR_UNLIMITED_STOCKDAYS",
+            "scope": "SELECTED_STOCKS_AND_PER_MONTH_BOUNDED_STOCKDAYS",
             "selected_stocks": codes,
-            "max_stockdays": max_stockdays,
+            "max_stockdays_per_month": max_stockdays,
             "stockdays_compared": compared,
             "selected_shared_stockdays_seen": planned,
             "stockdays_with_any_mismatch": mismatch_stockdays,
@@ -246,7 +252,7 @@ def main(argv=None):
     parser.add_argument("--bulk-work", type=Path, required=True)
     parser.add_argument("--stocks", default="600000.SH,000001.SZ,688001.SH")
     parser.add_argument("--max-stockdays", type=int, default=12,
-                        help="Maximum overlap stockdays; 0 explicitly means all selected")
+                        help="Maximum overlap stockdays PER MONTH; 0 means all selected")
     args = parser.parse_args(argv)
     try:
         doc = run(args.root, args.stage, args.bulk_work,

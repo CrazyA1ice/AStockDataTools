@@ -36,12 +36,16 @@ def require(ok, reason):
 def stockday_counts_from_rows(rows, month, *, old):
     """Pure 240/241 grid verifier using only stock, epoch-ms, and time keys."""
     from collections import defaultdict
+    from local_layout import normal_symbol
     keys = defaultdict(int)
+    symbol_cache = {}
     for ts, raw_symbol in rows:
         require(type(ts) is int and isinstance(raw_symbol, str),
                 "REPAIR_INVALID_TIMESTAMP_OR_SYMBOL")
-        from local_layout import normal_symbol
-        symbol = normal_symbol(raw_symbol)
+        symbol = symbol_cache.get(raw_symbol)
+        if symbol is None:
+            symbol = normal_symbol(raw_symbol)
+            symbol_cache[raw_symbol] = symbol
         stamp = datetime.fromtimestamp(ts / 1000, CN)
         require(stamp.strftime("%Y-%m") == month and stamp.second == 0
                 and stamp.microsecond == 0, "REPAIR_OUTSIDE_MONTH_OR_OFF_MINUTE")
@@ -104,13 +108,35 @@ def pinned_bridge_sources(root, stage):
     require(stage.is_dir() and not stage.is_symlink(),
             "REPAIR_PINNED_BRIDGE_STAGE_MISSING")
     plan = B.resolve(root, stage, progress=lambda _: None)
+    # These two month SHAs were previously independently pinned by the
+    # original QMT-to-paid bootstrap. A self-signed new receipt is not enough.
+    paid_month_shas = {
+        "2026-10": "ec6c8bb53f15ab885b122e0a15b43d39c41169ddfbf4cc4066561202c43753e0",
+        "2026-11": "d942d8036841fe6053ec49fbdf66d2229bcd07303b5a2de7f08aa5a0c509abc0",
+    }
+    import pyarrow.parquet as pq
     for month in MONTHS:
         path = stage / B.TARGET / (month + ".parquet")
         receipt = B._json(path.with_suffix(".receipt.json"))
-        B.verify_private_month(path, receipt, plan["identity_sha256"])
-        require(receipt.get("month") == month
-                and receipt.get("month_coverage") == plan["months"][month],
-                "REPAIR_PINNED_BRIDGE_MONTH_RECEIPT_DRIFT")
+        require(path.is_file() and not path.is_symlink()
+                and L.hash_file(path) == paid_month_shas[month]
+                and receipt.get("sha256") == paid_month_shas[month]
+                and receipt.get("format") == B.FORMAT
+                and receipt.get("status") == "PRIVATE_MONTH_ONLY"
+                and receipt.get("identity_sha256") == plan["identity_sha256"]
+                and receipt.get("month") == month
+                and receipt.get("month_coverage") == plan["months"][month]
+                and receipt.get("market_modified") is False
+                and receipt.get("production_merge_authorized") is False,
+                "REPAIR_PINNED_BRIDGE_MONTH_SHA_OR_RECEIPT_DRIFT")
+        pf = pq.ParquetFile(path)
+        try:
+            require(pf.schema_arrow == B.P.PRIVATE_SCHEMA
+                    and pf.metadata.num_rows == receipt["rows"]
+                    and pf.num_row_groups == len(receipt["groups"]),
+                    "REPAIR_PINNED_BRIDGE_MONTH_FOOTER_DRIFT")
+        finally:
+            pf.close()
     keys = set()
     for entry in plan["entries"]:
         symbol = L.normal_symbol(entry["code"])
@@ -294,8 +320,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         result = run(args.root, args.workspace, args.stage, args.bulk_work)
-        print("PAID_241_REPAIR_INVENTORY=" +
-              json.dumps(result, ensure_ascii=False, sort_keys=True), flush=True)
+        for month_report in result["months"]:
+            for record in month_report["daily_coverage"]:
+                print("PAID_241_REPAIR_DAY=" + json.dumps(record,
+                      ensure_ascii=False, sort_keys=True), flush=True)
+            short = {k: v for k, v in month_report.items()
+                     if k != "daily_coverage"}
+            print("PAID_241_REPAIR_MONTH=" + json.dumps(short,
+                  ensure_ascii=False, sort_keys=True), flush=True)
+        print("PAID_241_REPAIR_INVENTORY_COMPLETE physical_repair_performed=False can_resume_2005_task=False", flush=True)
         return 0
     except Exception as exc:
         print("PAID_241_REPAIR_BLOCKED=" + json.dumps({

@@ -234,5 +234,28 @@ class AutoDailyTests(unittest.TestCase):
                 self._choose(self.clock1)
 
 
+    def test_16_task_scheduler_installer_preview_default_and_double_approval(self):
+        script = (Path(__file__).resolve().parents[1] /
+                  "install-qmt-backtest-auto-daily-task.ps1").read_text(
+                      encoding="utf-8")
+        self.assertIn("[string]$Mode='preview'", script)
+        self.assertIn("[switch]$ApproveInstall", script)
+        self.assertIn("if($Mode -eq 'preview')", script)
+        self.assertIn("if(-not $ApproveInstall)", script)
+        self.assertIn("QMT_SCHEDULE_ALREADY_EXISTS_NO_OVERWRITE", script)
+        self.assertIn("-MultipleInstances IgnoreNew", script)
+        self.assertIn("-LogonType Interactive", script)
+
+    def test_17_daily_runner_rejects_changed_pinned_worktree_sha(self):
+        runner = (Path(__file__).resolve().parents[1] /
+                  "run-qmt-backtest-auto-daily.ps1").read_text(
+                      encoding="utf-8")
+        self.assertIn("[string]$ExpectedCommit", runner)
+        self.assertIn("QMT_DAILY_PINNED_CODE_SHA_MISMATCH", runner)
+        self.assertIn("QMT_BACKTEST_158_SYNTHETIC_TESTS_PASS", runner)
+        self.assertIn("QMT_DAILY_SHA_AUDIT_PASS", runner)
+        self.assertIn("if($Mode -eq 'plan')", runner)
+
+
 if __name__ == "__main__":
     unittest.main()

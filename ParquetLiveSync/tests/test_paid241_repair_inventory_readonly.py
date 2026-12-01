@@ -94,7 +94,27 @@ class Paid241InventoryTests(unittest.TestCase):
         self.assertEqual(
             report["unreviewed_2026_10_early_baseline_stockdays_not_counted"], 1)
 
-    def test_12_readonly_contract_has_no_apply_or_promotion(self):
+    def test_12_missing_real_241_by_market_stays_visible(self):
+        old = {("2026-10-08", "BJ920000"),
+               ("2026-10-08", "SH600000"),
+               ("2026-10-08", "SZ000001")}
+        covered = {("2026-10-08", "SH600000")}
+        report = I.summary(old, covered, set(), "2026-10",
+                           "a"*64, "b"*64, 0)
+        self.assertEqual(report["missing_241_stockdays_by_market"],
+                         {"BJ": 1, "SZ": 1})
+        self.assertEqual(report["covered_241_stockdays_by_market"],
+                         {"SH": 1})
+        self.assertEqual(report["daily_coverage"][0]["missing_by_market"],
+                         {"BJ": 1, "SZ": 1})
+        self.assertFalse(report["physical_month_replacement_authorized"])
+
+    def test_13_unknown_stock_exchange_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "INVALID_LEGACY_SYMBOL_CATEGORY"):
+            I.summary({("2026-11-16", "XX600000")}, set(), set(),
+                      "2026-11", "a"*64, "b"*64, 0)
+
+    def test_14_readonly_contract_has_no_apply_or_promotion(self):
         src = (HERE / "paid241_repair_inventory_readonly.py").read_text(
             encoding="utf-8")
         self.assertNotIn("download_history_data(", src)

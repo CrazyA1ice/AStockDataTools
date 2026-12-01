@@ -83,7 +83,22 @@ class TwoSourceValuesTests(unittest.TestCase):
         self.assertIn('"physical_month_replacement_authorized": False', source)
         self.assertIn('"market_files_written": False', source)
 
-    def test_10_complete_241_extra_row_not_accepted(self):
+    def test_10_per_stock_overlap_limit_cannot_hide_other_anchor(self):
+        first = {"2026-10-14": 1, "2026-10-15": 2,
+                 "2026-10-16": 3}
+        second = {"2026-10-14": 99, "2026-10-16": 99}
+        self.assertEqual(A.select_overlap_dates(first, second, 1),
+                         ["2026-10-14"])
+        self.assertEqual(A.select_overlap_dates(first, second, 0),
+                         ["2026-10-14", "2026-10-16"])
+        # run() calls the selection separately for each input stock,
+        # rather than allowing the first SH stock to consume a month quota.
+
+    def test_11_invalid_negative_pilot_limit_rejected(self):
+        with self.assertRaisesRegex(ValueError, "INVALID_LIMIT"):
+            A.select_overlap_dates({"2026-10-14": 1}, {}, -1)
+
+    def test_12_complete_241_extra_row_not_accepted(self):
         with self.assertRaisesRegex(ValueError, "INCOMPLETE_241"):
             A.compare(STOCK, DAY, sample()+sample()[:1], sample())
 

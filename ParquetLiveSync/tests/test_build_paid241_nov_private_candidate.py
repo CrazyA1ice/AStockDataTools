@@ -104,6 +104,8 @@ class NovPrivateCandidateTests(unittest.TestCase):
                      "rows":241,"status":"CALIBRATED_ANCHOR_CATEGORY_ONLY",
                      "calibration_sha256":"c"*64,
                      "native_0930_preserved":True,
+                     "volume_factor":100.0,"amount_factor":1.0,
+                     "stock":"600000.SH",
                      "market_files_written":False}
             table=C._read_overlay_stockday(p,receipt,"SH600000",
                              "2026-11-13",cal_sha="c"*64)
@@ -119,6 +121,8 @@ class NovPrivateCandidateTests(unittest.TestCase):
                      "rows":240,"status":"CALIBRATED_ANCHOR_CATEGORY_ONLY",
                      "calibration_sha256":"c"*64,
                      "native_0930_preserved":True,
+                     "volume_factor":100.0,"amount_factor":1.0,
+                     "stock":"600000.SH",
                      "market_files_written":False}
             with self.assertRaisesRegex(ValueError,"SHA_OR_PAID_GATE_DRIFT"):
                 C._read_overlay_stockday(p,receipt,"SH600000",

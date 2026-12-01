@@ -52,7 +52,7 @@ class NovCacheRecoveryTests(unittest.TestCase):
                 R.jobs_for_missing({("2026-11-13", sym)}, set(), set())
 
     def test_05_no_earlier_month_mixed(self):
-        with self.assertRaisesRegex(ValueError, "OUTSIDE_NOV"):
+        with self.assertRaisesRegex(ValueError, "OUTSIDE_MONTH"):
             R.jobs_for_missing({("2026-10-14", "SH600000")}, set(), set())
 
     def test_06_batch_bound_no_extra(self):

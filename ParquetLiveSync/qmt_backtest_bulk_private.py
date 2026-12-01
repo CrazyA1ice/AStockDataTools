@@ -104,9 +104,18 @@ def last_closed_day(now=None):
     return end
 
 
-def requested_window(start, end, now=None):
+def requested_window(start, end, now=None, *, historical_gap_repair=False):
+    # Historical 10/08–13 was never eligible for general QMT backtest
+    # staging. Permit it ONLY to the narrowly scoped 241 recovery pipeline,
+    # leaving the original 10/14 scheduler/backtest start unchanged.
+    require(type(historical_gap_repair) is bool,
+            "BULK_HISTORICAL_GAP_FLAG_INVALID")
+    earliest = (date(2026, 10, 8)
+                if historical_gap_repair and isinstance(end, date)
+                and end <= date(2026, 10, 13)
+                else DEFAULT_START)
     require(isinstance(start, date) and isinstance(end, date)
-            and DEFAULT_START <= start <= end <= last_closed_day(now)
+            and earliest <= start <= end <= last_closed_day(now)
             and (end - start).days <= 62,
             "BULK_WINDOW_NOT_CLOSED_OR_TOO_LONG")
     return start, end

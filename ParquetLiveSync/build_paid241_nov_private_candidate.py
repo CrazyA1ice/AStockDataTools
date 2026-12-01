@@ -126,6 +126,10 @@ def _read_overlay_stockday(path, receipt, symbol, day, *, cal_sha):
               and receipt.get("status") == "CALIBRATED_ANCHOR_CATEGORY_ONLY"
               and receipt.get("calibration_sha256") == cal_sha
               and receipt.get("native_0930_preserved") is True
+              and receipt.get("volume_factor") == 100.0
+              and receipt.get("amount_factor") == 1.0
+              and receipt.get("stock") == symbol[2:] + "." + symbol[:2]
+              and day in receipt.get("accepted_days", ())
               and receipt.get("market_files_written") is False
               and receipt.get("rows") == 241 * len(receipt["accepted_days"])
               and Q.sha_file(path) == receipt.get("sha256"),

@@ -9,6 +9,10 @@ function Test-Path {
     param([string]$LiteralPath,[string]$Path,[string]$PathType)
     $p=if($LiteralPath){$LiteralPath}else{$Path}
     if($p -like '*schedule-enabled.json'){return $false}
+    # A mocked installation MUST NOT inspect real canonical 240 paid months.
+    if($p -like 'D:\\stock\\AllCycleAStockData\\1min\\2026-1[01].parquet'){
+        return [bool]$global:MarketMockPresentLegacyPaidMonth
+    }
     if($p -eq 'D:\stock\AllCycleAStockData\1min' -or
        $p.EndsWith('.venv\Scripts\python.exe')){return $true}
     return [IO.File]::Exists($p)
@@ -64,5 +68,18 @@ if($reg.Principal.LogonType -ne 'Interactive' -or
    $reg.Principal.RunLevel -ne 'Limited' -or -not $reg.Force){
     throw 'Expected interactive QMT task replacing same task'
 }
-Write-Host 'PASS_INSTALL_SCHEDULE_MOCK_NO_REAL_TASKS ONLY_CST_2005_NO_TIMEOUT'
-Remove-Variable -Name MarketMockRegistrations -Scope Global -ErrorAction SilentlyContinue
+# Ensure re-install cannot accidentally re-enable an unmigrated physical month.
+$global:MarketMockPresentLegacyPaidMonth=$true
+$guardCaught=$false
+try { & $installer -Action Install }
+catch {
+    if($_.Exception.Message -like 'MARKET_SCHEDULE_PAID_241_LEDGER_MISSING_MONTH_*'){
+        $guardCaught=$true
+    }else{throw}
+}
+if(-not $guardCaught -or $global:MarketMockRegistrations.Count -ne 1){
+    throw 'Paid 241 schedule install must fail closed on legacy physical month'
+}
+$global:MarketMockPresentLegacyPaidMonth=$false
+Write-Host 'PASS_INSTALL_SCHEDULE_MOCK_NO_REAL_TASKS ONLY_CST_2005_NO_TIMEOUT PAID_241_LEGACY_REINSTALL_BLOCKED'
+Remove-Variable -Name MarketMockRegistrations,MarketMockPresentLegacyPaidMonth -Scope Global -ErrorAction SilentlyContinue

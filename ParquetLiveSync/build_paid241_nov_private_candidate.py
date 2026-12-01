@@ -74,6 +74,8 @@ def provenance(root, workspace, stage, work):
 
 def public_plan(doc):
     return {"format": FORMAT, "month": MONTH,
+            "nov_last_day_in_old_240_source": max(d for d, _ in doc["old_keys"]),
+            "nov_27_and_nov_30_not_yet_claimed_or_included": True,
             "source_early_bridge_stockdays": len(doc["early"]),
             "source_late_overlay_stockdays": len(doc["late"]),
             "total_exact_241_stockdays": len(doc["old_keys"]),
@@ -167,6 +169,29 @@ def _bridge_indices(receipt, early):
     return index
 
 
+def validate_stock_ohlcva(table):
+    """Arrow-vectorized geometry check, including real nonzero amount/volume pairing."""
+    import pyarrow.compute as pc
+    I.require(table.schema.names ==
+              ["ts", "symbol", "open", "high", "low", "close",
+               "volume", "amount"], "NOV_CANDIDATE_BAD_FIELD_ORDER")
+    for field in ("open", "high", "low", "close", "volume", "amount"):
+        I.require(pc.all(pc.is_finite(table[field])).as_py() is True,
+                  "NOV_CANDIDATE_NONFINITE_OHLCVA")
+    for field in ("open", "high", "low", "close"):
+        I.require(pc.all(pc.greater(table[field], 0.)).as_py() is True,
+                  "NOV_CANDIDATE_NONPOSITIVE_PRICE")
+    high = pc.max_element_wise(table["open"], table["close"])
+    low = pc.min_element_wise(table["open"], table["close"])
+    I.require(pc.all(pc.greater_equal(table["high"], high)).as_py() is True
+              and pc.all(pc.less_equal(table["low"], low)).as_py() is True
+              and pc.all(pc.greater_equal(table["volume"], 0.)).as_py() is True
+              and pc.all(pc.greater_equal(table["amount"], 0.)).as_py() is True
+              and pc.all(pc.equal(pc.greater(table["volume"], 0.),
+                                  pc.greater(table["amount"], 0.))).as_py()
+                     is True, "NOV_CANDIDATE_OHLCVA_GEOMETRY_OR_PAIR_INVALID")
+
+
 def _build(doc, candidate, cal_sha, emit=print):
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -238,6 +263,7 @@ def _build(doc, candidate, cal_sha, emit=print):
                     MONTH, old=False)
                 I.require(actual == {(d, symbol) for d in by_symbol[symbol]},
                           "NOV_CANDIDATE_STOCKDAY_EXACT_SET_MISMATCH")
+                validate_stock_ohlcva(t)
                 writer.write_table(t, row_group_size=min(t.num_rows,8192))
                 rows_written += t.num_rows
                 stockdays_written += len(by_symbol[symbol])
@@ -248,6 +274,7 @@ def _build(doc, candidate, cal_sha, emit=print):
     I.require(rows_written == EXPECTED_ROWS
               and stockdays_written == EXPECTED_STOCKDAYS,
               "NOV_CANDIDATE_TOTAL_ROWS_NOT_COMPLETE")
+    S._verify_writer(candidate, EXPECTED_ROWS)
     verified = S._verify_paid_241_physical_month(candidate, MONTH)
     I.require(verified == EXPECTED_STOCKDAYS,
               "NOV_CANDIDATE_FINAL_241_PHYSICAL_INVALID")
@@ -307,7 +334,7 @@ def run(root, workspace, stage, bulk_work, *, action="plan", emit=print):
     # the formal purchased file is not touched.
     os.rename(scratch, candidate)
     payload = {
-        **summary, "status": "NOV_PAID241_PRIVATE_FULL_MONTH_SEALED",
+        **summary, "status": "NOV_PAID241_EXISTING_STOCKDAYS_PRIVATE_SEALED",
         "source_calibration_sha256": cal_sha,
         "source_bridge_identity_sha256": doc["bridge_identity"],
         "old_240_physical_sha256": doc["old_sha"],
@@ -325,7 +352,7 @@ def run(root, workspace, stage, bulk_work, *, action="plan", emit=print):
         out.flush()
         os.fsync(out.fileno())
     return {**summary,
-            "status": "NOV_PAID241_PRIVATE_FULL_MONTH_SEALED",
+            "status": "NOV_PAID241_EXISTING_STOCKDAYS_PRIVATE_SEALED",
             "private_candidate_written": True,
             "candidate_private_sha256": output["sha256"],
             "private_candidate_rows": output["rows"],

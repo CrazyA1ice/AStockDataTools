@@ -125,7 +125,11 @@ class NovCacheRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "BATCH_BOUNDS_INVALID"):
             R.run("D:/stock", "W", "S", "B", max_batches=0)
 
-    def test_12_source_has_no_automatic_download_or_formal_write(self):
+    def test_12_nonzero_old_batch_offset_cannot_skip_recomputed_missing_plan(self):
+        with self.assertRaisesRegex(ValueError, "BATCH_BOUNDS_INVALID"):
+            R.run("D:/stock", "W", "S", "B", start_batch=1)
+
+    def test_13_source_has_no_automatic_download_or_formal_write(self):
         text=(HERE/"paid241_nov_missing_cache_stage.py").read_text(
             encoding="utf-8")
         self.assertNotIn("download_history_data(", text)

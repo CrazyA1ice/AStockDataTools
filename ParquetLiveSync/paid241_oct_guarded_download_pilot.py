@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 from datetime import date
 from pathlib import Path
-import hashlib
 import json
 
 import paid241_repair_inventory_readonly as I
@@ -68,10 +67,9 @@ def plan(root, workspace, stage, work):
 def intent_path(work, source_plan):
     import qmt_backtest_bulk_private as B
     work=B.check_work(work)
-    scope={"date":source_plan["date"],"stocks":source_plan["stocks"],
-           "source_physical_sha256":source_plan["old_240_physical_sha256"]}
-    h=hashlib.sha256(B.canonical(scope)).hexdigest()[:24]
-    return work/"repair_241_attempts"/("oct8-1m-"+h+".json")
+    # FIXED attempt name: if one recovered stock changes dynamic pilot selection,
+    # rerunning must NEVER launch a second QMT network/cache mutation by stealth.
+    return work/"repair_241_attempts"/"oct8-20stocks-shsz-241-once.json"
 
 
 def run(root,workspace,stage,work,*,action="plan",
@@ -90,7 +88,6 @@ def run(root,workspace,stage,work,*,action="plan",
     if action=="plan":
         return {**doc,"attempt_already_exists":intent.exists()}
     day=date.fromisoformat(DAY)
-    I.require(reader is not None or True,"OCT_PILOT_READER")
     if reader is None:
         from xtquant import xtdata as reader
     I.require(hasattr(reader,"download_history_data2"),

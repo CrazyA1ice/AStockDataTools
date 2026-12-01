@@ -73,7 +73,17 @@ class Paid241OctPrefixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"EXPECTED_KEYS_INVALID"):
             A.census([], {("2026-11-10","BJ920000")})
 
-    def test_08_no_download_or_production_apply_available(self):
+    def test_08_main_repo_source_must_be_explicit_original_and_signed(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError,"MAIN_REPO_DIRECTORY_INVALID"):
+                A._validated_asof_manifest(Path(temp))
+            main=Path(temp)/"AStockDataTools"
+            main.mkdir()
+            with self.assertRaisesRegex(ValueError,"REAL_MANIFEST_MISSING"):
+                A._validated_asof_manifest(main)
+
+    def test_09_no_download_or_production_apply_available(self):
         src=(HERE/"audit_paid241_oct_prefix_baseline_readonly.py").read_text(
             encoding="utf-8")
         self.assertNotIn("download_history_data(",src)

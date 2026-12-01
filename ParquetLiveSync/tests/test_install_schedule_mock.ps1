@@ -10,7 +10,7 @@ function Test-Path {
     $p=if($LiteralPath){$LiteralPath}else{$Path}
     if($p -like '*schedule-enabled.json'){return $false}
     # A mocked installation MUST NOT inspect real canonical 240 paid months.
-    if($p -like 'D:\\stock\\AllCycleAStockData\\1min\\2026-1[01].parquet'){
+    if($p -like 'D:\stock\AllCycleAStockData\1min\2026-1[01].parquet'){
         return [bool]$global:MarketMockPresentLegacyPaidMonth
     }
     if($p -eq 'D:\stock\AllCycleAStockData\1min' -or

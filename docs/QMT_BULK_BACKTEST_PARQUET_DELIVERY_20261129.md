@@ -312,3 +312,11 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 用户已反馈实机 `10/10` 与24股日一致，但**未**报告新 14+8+12 =34 项代码测试实机结果、早期 ASOF 实测结果，亦尚未证明 113,035 个所有重叠股日都一致。它们不能被推断 PASS。正式两个旧月备份未建、241候选全量未齐、物理替换未开始。真实 20:05 Windows task 自用户禁用后未操作；mock 中的安装输出不代表实际已启动。PR保持 Draft。
 
 下一步本机只读实测：上述三类专项测试 + 10/08~13 baseline 源格点审计 + 三类锚点 241/241 全部重叠股票日六字段对账（仅3个证券，不是全市场）；再按 SH/SZ/BJ 已证实的缺口分布设计 QMT补源，不要在独立09:30不足时强制写入正式 Parquet。原始 SHA 一旦漂移必须阻断。
+
+### 2026-12-01 同轮安全修订：ASOF实际私有目录与均衡抽样
+
+早期10月 `audit_paid241_oct_prefix_baseline_readonly.py` 使用新增的**必填** `--main-repo D:\\ChatGPT\\AStockDataTools`；不能从 detached worktree 的空 `H5ParquetReconciler/work` 假定源不存在。验证真实主仓库 ASOF_20261013 的 manifest SHA 与来源类别；purchased_original 用正式 manifest 指定 stat，h5_only_verified_complete_stockday 用 SHA，逐 rowgroup 只读 10/08..13 时钟键。添加单独的失败门控测试：真实 main-repo 根不存在/manifest缺失即报错，不能当作“全部源缺失”。早期专项由8变 **9** 项，尚待 Windows 实跑。
+
+对重叠 SHA QMT 两源的 241/241 六字段比较，修复了原12股日/月按列表顺序偏向 SH600000：现在 `--max-stockdays 12` 表示**每只股票每个月最多12日**，默认3锚点 6 字段可同时覆盖 SH_OTHER/SZ/STAR；`0` 表示三只指定股票每月全部重叠日期。新增2项合成检查，新专项共 **12** 项，尚待 Windows 实跑。库存市场缺口分类专项现在 **14** 项；三专项共 **35** 项。原先用户已通过的10项单元测试、24股日真实零差异仍有效，不能算作这35项已过。
+
+所有本次新代码仍为只读，定时任务已由用户禁用但没有自动重启，正式月Parquet没有动。后续实测一律固定Git SHA，先跑35项再运行原基线四日库存/三锚点所有交集/SH-SZ-BJ缺口分类。

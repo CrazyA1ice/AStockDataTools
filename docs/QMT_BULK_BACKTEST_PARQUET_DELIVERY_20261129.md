@@ -226,6 +226,20 @@ ParquetLiveSync/work/qmt_backtest_bulk/
 
 首要下一步应运行新的 `run-qmt-backtest-auto-daily.ps1 -Mode plan` 验收 158 项与 11/30 的 111 只隔离，随后在下一个真实收盘日期可显式 `-Mode run`；需要用户确认后才用任务计划程序永久启用每日 17:30 自动执行。回测平台 VectorBT/quantstats 数据查询适配、QMT 1d 量纲校准、历史 IPO/BJ/退市和这 111 只隔离的专项源分类仍待推进。
 
+## 2026-12-01 最新回归：PowerShell 解析器阻断，未碰 QMT 缓存（已提交修复）
+
+用户 Windows 在固定 `bf889a48229eeb3d007bcfca735a847397d198e0` 运行 `run-qmt-backtest-auto-daily.ps1 -Mode plan` 后报 PowerShell `ParserError UnexpectedToken`，文件第 24 行 `ExpectedCommit -cnotmatch` SHA 正则表达式被截断且缺少右引号；实际 GitHub 文件第 25～75 和第 80～130 行包含两个重复的 `plan` 与结果输出块，且第 76 行才残余旧正则表达式尾巴。这是仓库中 PowerShell 文件本身已被上次变更误合并造成的**语法损坏**，与网络连接、QMT 端点、Parquet 及 Windows 环境无关。该脚本在 PowerShell 加载时就报错，**本轮没有开始新的 158 项测试、没有任何 12/01 历史下载或任务计划安装**；历史 262 批和 11/30 262 批原 SHA 回执未改变。
+
+修复版**完整重建整个 PS 文件**，唯一 `if($ExpectedCommit)` 块里恢复 `'^[0-9a-f]{40}（不可夸大）
+
+- 本机 Windows 此前已验：2026-09-30 购买版 241 根、QMT 2026-11-12 旧物理 240 根、2026-11-13 私有 QMT 21/5215 个股日已恢复并独立核验；该专项已不再是 P0 工作主线。
+- `qmt_1m_pipeline.py` 已有历史抓取、按股收据、9/30 校准、批量限额、私有 Parquet 的可复用代码；`update_market.py` / `market_all_cycles.py` 现有正式 240 月和 241 契约保护，不得绕过旧月迁移门禁来强行写正式市场。
+- **本分支必须区分**：已提交的新工具代码/离线合成测试、已在用户 Windows 运行的测试、真实 QMT 补源和已供回测的实际数据文件。只有后两项出现相应本机回执后，才报告“历史回填成功”或“回测数据库完成”。
+- 新的批量私有入口应默认只读；任何 `--stage` 写本项目私有目录而不是 `D:/stock`。使用 QMT API 只会变更用户自己客户端缓存，不能承诺 QMT 自身日志/缓存绝对零副作用。
+` 固定提交格式校验、Git HEAD 一致性验证；`if($Mode -eq 'plan')` 与结果输出只各保留一份。仍为默认 `-Mode plan` 只读，在测试、两窗口 SHA 核验、下一窗口只读计划前绝不下载行情，不安装计划任务；`-Mode run` 仍是明确的缓存写入授权。避免复发，新增 Windows 原生 `[System.Management.Automation.Language.Parser]::ParseFile` 回归用例，实际解析 `run-qmt-backtest-auto-daily.ps1` 和 `install-qmt-backtest-auto-daily-task.ps1`，不能再靠简单字符串搜索替代真正的 PS 语法检查。另断言 `plan` 分支和结束标记只出现一次，提交 SHA 正则完整。
+
+新的测试计数是 **58 bulk + 17 overlay + 39 catchup + 8 coverage + 19 incremental + 18 auto daily = 159 项已提交，尚待用户 Windows 159/159 实机通过**；此前 **156/156 PASS** 只适用于旧版本，不能宣称新版本通过。下一次运行应在 PowerShell 外层先调用 `Parser.ParseFile` 对目标脚本做不执行解析门禁，然后执行 `-Mode plan -ExpectedCommit <固定SHA>`。即使失败也必须禁止 `-Mode run` 和定时计划注册，不清理/覆盖任何原始回执。
+
 ## 5. 已有证据 / 本轮交付状态（不可夸大）
 
 - 本机 Windows 此前已验：2026-09-30 购买版 241 根、QMT 2026-11-12 旧物理 240 根、2026-11-13 私有 QMT 21/5215 个股日已恢复并独立核验；该专项已不再是 P0 工作主线。

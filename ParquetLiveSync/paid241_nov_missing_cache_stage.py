@@ -133,9 +133,12 @@ def run(root, workspace, stage, work, *, action="plan",
     import market_month_storage as S
     I.require(action in ("plan", "cache-stage"),
               "NOV_CACHE_ONLY_ACTION_INVALID")
-    I.require(type(start_batch) is int and start_batch >= 0
+    I.require(type(start_batch) is int and start_batch == 0
               and type(max_batches) is int and 1 <= max_batches <= 200,
               "NOV_CACHE_BATCH_BOUNDS_INVALID")
+    # Each successful private 241 stage changes the missing-set plan.
+    # A persisted old start_batch index would silently skip later gaps.
+    # Always replan from 0; one call can process all current batches.
     plan = make_plan(root, workspace, stage, work)
     if action == "plan":
         return {k: v for k, v in plan.items() if k != "jobs"}
@@ -194,7 +197,8 @@ def main(argv=None):
     ap.add_argument("--stage", type=Path, required=True)
     ap.add_argument("--bulk-work", type=Path, required=True)
     ap.add_argument("--action", choices=("plan", "cache-stage"), default="plan")
-    ap.add_argument("--start-batch", type=int, default=0)
+    ap.add_argument("--start-batch", type=int, choices=(0,), default=0,
+                    help="Always 0; target batches are recomputed after each stage")
     ap.add_argument("--max-batches", type=int, default=3)
     args = ap.parse_args(argv)
     try:

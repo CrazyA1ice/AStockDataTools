@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 $installer=Join-Path (Split-Path -Parent $PSScriptRoot) 'install-schedule.ps1'
 if(-not [IO.File]::Exists($installer)){throw 'Installer missing'}
 $global:MarketMockRegistrations=New-Object System.Collections.ArrayList
+$global:MarketMockPresentLegacyPaidMonth=$false
 function Test-Path {
     param([string]$LiteralPath,[string]$Path,[string]$PathType)
     $p=if($LiteralPath){$LiteralPath}else{$Path}

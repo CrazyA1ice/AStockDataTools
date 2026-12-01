@@ -84,7 +84,7 @@ def _bridge(root, stage, symbol, month):
               "OVERLAP_PINNED_BRIDGE_IDENTITY_CHANGED")
     expected_sha = {
         "2026-10": "ec6c8bb53f15ab885b122e0a15b43d39c41169ddfbf4cc4066561202c43753e0",
-        "2026-11": "d942d8036841fe6053ec49fbdf66d2229bcd07303b5a0c509abc0"
+        "2026-11": "d942d8036841fe6053ec49fbdf66d2229bcd07303b5a2de7f08aa5a0c509abc0"
     }
     # Full digest and expected shape before reading selected group.
     I.require(file.is_file() and not file.is_symlink()

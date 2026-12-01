@@ -1,5 +1,5 @@
 # Safe daily QMT stock-day private 1m/1d increment. No manual dates.
-# 'plan' is readonly: 156 offline tests and a one-time historical SHA audit.
+# 'plan' is readonly: 158 offline tests and a one-time historical SHA audit.
 # 'run' uses SHA-validated immutable plans and checks pending daily stockdays
 # without rehashing the entire old 33-day first-pass every single evening.
 # 'run' is explicit QMT cache mutation approval, guarded by immutable receipts.
@@ -29,7 +29,7 @@ if($Mode -eq 'plan'){
     & $py -u -B (Join-Path (Join-Path $src 'tests') $test)
     if($LASTEXITCODE -ne 0){throw ('QMT_DAILY_OFFLINE_TEST_FAILED_NO_DOWNLOAD='+$test)}
   }
-  Write-Host 'QMT_BACKTEST_156_SYNTHETIC_TESTS_PASS'
+  Write-Host 'QMT_BACKTEST_158_SYNTHETIC_TESTS_PASS'
   $proven=@(
     @{Start='2026-10-14';End='2026-11-27';Sha='5046ad9c3a5b9025dc2496f9a2a4475c3cc768d3668258f77e79840308817b59'},
     @{Start='2026-11-28';End='2026-11-30';Sha='e32173a6460abd2133286a5b22ca63046c7930573cc3d64d8beef5343eed0bea'}

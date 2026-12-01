@@ -126,7 +126,96 @@ def census(source_rows, expected):
     }
 
 
-def run(root, workspace):
+def _validated_asof_manifest(main_repo):
+    """Locate real original ASOF under main repo, not a detached audit worktree."""
+    import hashlib
+    import live_sync as LIVE
+    main_repo = Path(main_repo).absolute()
+    I.require(main_repo.is_dir() and not main_repo.is_symlink()
+              and main_repo.name == "AStockDataTools",
+              "OCT_BASELINE_MAIN_REPO_DIRECTORY_INVALID")
+    baseline_module = main_repo / "H5ParquetReconciler"
+    manifest = (baseline_module / "work" / "unified_parquet" / "datasets" /
+                ("eight_cycle_asof_20261013_" + LIVE.BASE_SHA[:16]) /
+                "manifest.json")
+    I.require(manifest.is_file() and not manifest.is_symlink()
+              and not manifest.parent.is_symlink()
+              and manifest.stat().st_size <= 16_000_000,
+              "OCT_BASELINE_REAL_MANIFEST_MISSING")
+    doc = json.loads(manifest.read_bytes())
+    payload = doc.get("payload")
+    I.require(type(payload) is dict
+              and payload.get("asof_inclusive") == "2026-10-13"
+              and payload.get("periods") == list(LIVE.PERIODS)
+              and doc.get("dataset_sha256") == LIVE.BASE_SHA
+              and hashlib.sha256(LIVE.canonical(payload)).hexdigest()
+                  == LIVE.BASE_SHA,
+              "OCT_BASELINE_MANIFEST_CONTENT_SHA_CHANGED")
+    return payload, baseline_module
+
+
+def original_baseline_rows(root, main_repo):
+    """Authenticate actual ASOF sources and stream only four days of keys.
+
+    No changes to imported live_sync module global source locations. That is
+    critical because this audit is run from a separate git worktree while
+    original source fragments remain under the main repository.
+    """
+    import pyarrow.parquet as pq
+    import local_layout as L
+    import live_sync as LIVE
+    payload, baseline_module = _validated_asof_manifest(main_repo)
+    lower = int(datetime(2026, 10, 8, tzinfo=CN).timestamp() * 1000)
+    upper = int(datetime(2026, 10, 14, tzinfo=CN).timestamp() * 1000)
+    refs = payload["period_physical_files"]["1min"]
+    for item in refs:
+        kind = item.get("source_class")
+        if kind == "purchased_original":
+            if not Path(item["relative_file"]).name.startswith("2026"):
+                continue
+            source = LIVE.checked_path(root, item["relative_file"])
+            # Original paid provenance is only stat-bound, not full-byte SHA.
+            stat = item.get("source_stat", {})
+            I.require(not stat or (
+                source.stat().st_size == stat.get("size_bytes") and
+                source.stat().st_mtime_ns == stat.get("mtime_ns")),
+                "OCT_BASELINE_PURCHASED_STAT_CHANGED")
+        elif kind == "h5_only_verified_complete_stockday":
+            source = LIVE.checked_path(baseline_module, item["relative_file"])
+            I.require(L.hash_file(source) == item.get("content_sha256"),
+                      "OCT_BASELINE_PRIVATE_H5_SHA_CHANGED")
+        else:
+            continue
+        original_stat = item.get("source_stat", {}) if kind == "purchased_original" else None
+        reader = pq.ParquetFile(source)
+        try:
+            L.validate_schema(reader.schema_arrow)
+            ts_i = reader.schema_arrow.get_field_index("ts")
+            for rowgroup in range(reader.num_row_groups):
+                stat = reader.metadata.row_group(rowgroup).column(ts_i).statistics
+                if stat and stat.has_min_max:
+                    if stat.max < lower or stat.min >= upper:
+                        continue
+                for batch in reader.iter_batches(
+                        row_groups=[rowgroup], columns=["ts", "symbol"],
+                        batch_size=65536, use_threads=False):
+                    for ts, symbol in zip(batch.column(0).to_pylist(),
+                                          batch.column(1).to_pylist()):
+                        if lower <= ts < upper:
+                            yield ts, symbol
+        finally:
+            reader.close()
+        if kind == "purchased_original":
+            I.require(not original_stat or (
+                source.stat().st_size == original_stat.get("size_bytes") and
+                source.stat().st_mtime_ns == original_stat.get("mtime_ns")),
+                "OCT_BASELINE_PURCHASED_SOURCE_CHANGED_DURING_READ")
+        else:
+            I.require(L.hash_file(source) == item["content_sha256"],
+                      "OCT_BASELINE_PRIVATE_H5_SOURCE_CHANGED_DURING_READ")
+
+
+def run(root, workspace, main_repo):
     import local_layout as L
     import market_month_storage as S
     root, workspace = Path(root), Path(workspace)
@@ -134,12 +223,7 @@ def run(root, workspace):
     expected = {key for key in old if key[0] in EXPECTED_DAYS}
     I.require(expected and len({day for day, _ in expected}) == 4,
               "OCT_BASELINE_4_TRADING_DAYS_NOT_IN_LEGACY")
-    def source():
-        for table in S.legacy_october_batches(root):
-            for batch in table.to_batches(max_chunksize=65536):
-                yield from zip(batch.column(0).to_pylist(),
-                               batch.column(1).to_pylist())
-    result = census(source(), expected)
+    result = census(original_baseline_rows(root, main_repo), expected)
     I.require(L.hash_file(S.target_path(root, "2026-10")) == old_sha,
               "OCT_BASELINE_OLD_PHYSICAL_SHA_CHANGED_DURING_CENSUS")
     result["old_oct_physical_sha256"] = old_sha
@@ -150,9 +234,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, required=True)
     ap.add_argument("--workspace", type=Path, required=True)
+    ap.add_argument("--main-repo", type=Path, required=True,
+                    help="Original AStockDataTools root owning signed ASOF work files")
     args = ap.parse_args(argv)
     try:
-        report = run(args.root, args.workspace)
+        report = run(args.root, args.workspace, args.main_repo)
         print("PAID_241_OCT_PREFIX_SOURCE_AUDIT=" +
               json.dumps(report, ensure_ascii=False, sort_keys=True), flush=True)
         return 0

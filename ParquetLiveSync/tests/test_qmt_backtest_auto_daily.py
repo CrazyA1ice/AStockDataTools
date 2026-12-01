@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -255,6 +256,41 @@ class AutoDailyTests(unittest.TestCase):
         self.assertIn("QMT_BACKTEST_158_SYNTHETIC_TESTS_PASS", runner)
         self.assertIn("QMT_DAILY_SHA_AUDIT_PASS", runner)
         self.assertIn("if($Mode -eq 'plan')", runner)
+
+
+    def test_18_powershell_parser_accepts_runner_and_task_installer(self):
+        """The Windows host must actually parse scripts, not string-search them.
+
+        This is the regression gate for the earlier broken SHA regex and
+        accidentally duplicated half-script that stopped before QMT tests.
+        """
+        if sys.platform != "win32":
+            self.skipTest("Windows PowerShell AST only")
+        scripts = (
+            "run-qmt-backtest-auto-daily.ps1",
+            "install-qmt-backtest-auto-daily-task.ps1",
+        )
+        folder = Path(__file__).resolve().parents[1]
+        for name in scripts:
+            path = str(folder / name).replace("'", "''")
+            source = (
+                "$ErrorActionPreference='Stop'; "
+                "$tokens=$null; $errors=$null; "
+                "$ast=[System.Management.Automation.Language.Parser]::"
+                "ParseFile('" + path + "',[ref]$tokens,[ref]$errors); "
+                "if($errors.Count -gt 0){"
+                "$errors | ForEach-Object {Write-Output $_.ToString()}; "
+                "exit 1}; "
+                "if($null -eq $ast){exit 2}; exit 0"
+            )
+            completed = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive",
+                 "-Command", source],
+                capture_output=True, text=True, timeout=35,
+            )
+            self.assertEqual(completed.returncode, 0,
+                             name + ": " + completed.stdout +
+                             completed.stderr)
 
 
 if __name__ == "__main__":

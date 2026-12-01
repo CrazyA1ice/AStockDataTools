@@ -198,8 +198,10 @@ def build(root, work, start, end, codes, *, calibrated_context=None,
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
     from qmt_1m_pipeline import PRIVATE_SCHEMA, category
-    B.requested_window(start, end,
-                       historical_gap_repair=historical_gap_repair)
+    if historical_gap_repair:
+        B.requested_window(start, end, historical_gap_repair=True)
+    else:
+        B.requested_window(start, end)
     codes = B.stock_list(codes)
     cal, cal_sha = (load_cal(root, work) if calibrated_context is None
                     else calibrated_context)
@@ -214,8 +216,9 @@ def build(root, work, start, end, codes, *, calibrated_context=None,
                       "OVERLAY_STOCK_CATEGORY_NOT_CALIBRATED")
             source, rec = _raw_one(work, code, start, end, "1m")
             source_table = pq.read_table(source)
-            grouped = _validate_paid_minute(
-                source_table, code, historical_gap_repair=historical_gap_repair)
+            grouped = (_validate_paid_minute(source_table, code,
+                             historical_gap_repair=True) if historical_gap_repair
+                       else _validate_paid_minute(source_table, code))
             B.require(sorted(str(d) for d in grouped) ==
                       rec["coverage"]["accepted_days"]
                       and all(start <= d <= end for d in grouped)
@@ -234,8 +237,10 @@ def build(root, work, start, end, codes, *, calibrated_context=None,
                 for field in PRIVATE_SCHEMA
             ]
             adapted = pa.Table.from_arrays(columns, schema=PRIVATE_SCHEMA)
-            _validate_paid_minute(adapted, code,
-                                  historical_gap_repair=historical_gap_repair)
+            if historical_gap_repair:
+                _validate_paid_minute(adapted, code, historical_gap_repair=True)
+            else:
+                _validate_paid_minute(adapted, code)
             stem = _stem(code, start, end)
             path = directory / (stem + ".parquet")
             rec_path = directory / (stem + ".receipt.json")

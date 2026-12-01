@@ -185,7 +185,8 @@ def _validate_paid_minute(table, code):
     return grouped
 
 
-def build(root, work, start, end, codes, *, calibrated_context=None):
+def build(root, work, start, end, codes, *, calibrated_context=None,
+          historical_gap_repair=False):
     """Calibrate SHA-proven 241 private native shards, never modify purchased.
 
     Market catch-up can pass the already SHA-verified calibration from
@@ -195,7 +196,8 @@ def build(root, work, start, end, codes, *, calibrated_context=None):
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
     from qmt_1m_pipeline import PRIVATE_SCHEMA, category
-    B.requested_window(start, end)
+    B.requested_window(start, end,
+                       historical_gap_repair=historical_gap_repair)
     codes = B.stock_list(codes)
     cal, cal_sha = (load_cal(root, work) if calibrated_context is None
                     else calibrated_context)

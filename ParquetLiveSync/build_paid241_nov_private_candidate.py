@@ -155,13 +155,14 @@ def _read_overlay_stockday(path, receipt, symbol, day, *, cal_sha):
 
 
 def _bridge_indices(receipt, early):
-    """One or more authenticated bridge row groups per stock."""
+    """One or more authenticated bridge row groups per stock in O(groups)."""
+    selected_symbols = {symbol for _, symbol in early}
     index = defaultdict(list)
     for i, item in enumerate(receipt["groups"]):
         symbol = item["symbol"]
         I.require(type(symbol) is str and len(symbol) == 8,
                   "NOV_CANDIDATE_PINNED_GROUP_SYMBOL_INVALID")
-        if any(key[1] == symbol for key in early):
+        if symbol in selected_symbols:
             index[symbol].append((i, item))
     return index
 

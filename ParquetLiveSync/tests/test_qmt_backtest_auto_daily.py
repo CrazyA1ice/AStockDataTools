@@ -253,7 +253,10 @@ class AutoDailyTests(unittest.TestCase):
                       encoding="utf-8")
         self.assertIn("[string]$ExpectedCommit", runner)
         self.assertIn("QMT_DAILY_PINNED_CODE_SHA_MISMATCH", runner)
-        self.assertIn("QMT_BACKTEST_158_SYNTHETIC_TESTS_PASS", runner)
+        self.assertIn("QMT_BACKTEST_159_SYNTHETIC_TESTS_PASS", runner)
+        self.assertEqual(runner.count("if($Mode -eq 'plan'){"), 1)
+        self.assertEqual(runner.count("QMT_AUTO_DAILY_SUCCESS MODE="), 1)
+        self.assertIn("^[0-9a-f]{40}$", runner)
         self.assertIn("QMT_DAILY_SHA_AUDIT_PASS", runner)
         self.assertIn("if($Mode -eq 'plan')", runner)
 

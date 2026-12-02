@@ -72,17 +72,87 @@ def intent_path(work, source_plan):
     return work/"repair_241_attempts"/"oct8-20stocks-shsz-241-once.json"
 
 
+def load_existing_intent(work):
+    """Read the original fixed attempt, not a newly selected missing-stock list."""
+    import qmt_backtest_bulk_private as B
+    path = intent_path(work, None)
+    I.require(not path.parent.is_symlink() and path.is_file()
+              and not path.is_symlink() and path.stat().st_size <= 65536,
+              "OCT_PILOT_EXISTING_INTENT_MISSING_OR_UNSAFE")
+    doc = json.loads(path.read_bytes())
+    I.require(doc.get("format") == FORMAT and doc.get("date") == DAY
+              and doc.get("status") == "OCT8_QMT_HISTORY_ATTEMPT_NOT_SUCCESS_RECEIPT"
+              and doc.get("qmt_cache_may_be_modified") is True
+              and doc.get("manual_review_before_repeat") is True
+              and doc.get("formal_parquet_written") is False
+              and doc.get("market_task_changed") is False,
+              "OCT_PILOT_EXISTING_INTENT_INVALID")
+    codes = B.stock_list(doc.get("stocks"))
+    I.require(len(codes) == 20 and
+              sum(c.endswith(".SH") for c in codes) == 10 and
+              sum(c.endswith(".SZ") for c in codes) == 10,
+              "OCT_PILOT_EXISTING_INTENT_STOCKS_INVALID")
+    return path, doc, codes
+
+
+def recover_existing(root, workspace, stage, work, *, reader=None, emit=print):
+    """Recover the exact prior attempt from current cache, never redownload."""
+    import local_layout as L
+    import market_month_storage as S
+    import qmt_backtest_calibrated_overlay as O
+    path, doc, codes = load_existing_intent(work)
+    old, sha = I.old_month(root, workspace, "2026-10")
+    bridge, identity = I.pinned_bridge_sources(root, stage)
+    I.require(sha == doc.get("old_240_physical_sha256")
+              and identity == doc.get("pinned_bridge_identity_sha256"),
+              "OCT_PILOT_EXISTING_INTENT_SOURCE_DRIFT")
+    overlay, _ = I.verified_overlay_sources(root, work)
+    keys = {(DAY, L.normal_symbol(c)) for c in codes}
+    I.require(keys <= old, "OCT_PILOT_EXISTING_INTENT_NOT_IN_OLD_MONTH")
+    covered = keys & (bridge | overlay)
+    pending = [c for c in codes if (DAY, L.normal_symbol(c)) not in covered]
+    results = []
+    if pending:
+        if reader is None:
+            from xtquant import xtdata as reader
+        results = N.cache_one(root, work, DAY, pending, reader=reader,
+                              calibration=O.load_cal(root, work),
+                              historical_gap_repair=True, emit=emit)
+    I.require(L.hash_file(S.target_path(root, "2026-10")) == sha,
+              "OCT_PILOT_EXISTING_INTENT_PHYSICAL_DRIFT")
+    recovered = sum(x["status"] == "PRIVATE_241_RECOVERED_AND_CALIBRATED"
+                    for x in results)
+    incomplete = sum(x["status"] == "INCOMPLETE_QMT_CACHE_NOT_WRITTEN"
+                     for x in results)
+    review = sum(x["status"] == "PRIVATE_CACHE_STOCK_REVIEW_REQUIRED"
+                 for x in results)
+    I.require(recovered + incomplete + review == len(pending),
+              "OCT_PILOT_EXISTING_INTENT_RESULT_COUNT_MISMATCH")
+    return {"format": FORMAT, "date": DAY,
+            "status": "OCT8_PRIOR_ATTEMPT_CACHE_RECOVERY_COMPLETE",
+            "original_attempt": str(path), "original_stocks": codes,
+            "already_covered_stockdays": len(covered),
+            "new_private_241_recovered": recovered,
+            "incomplete_qmt_241": incomplete, "private_review": review,
+            "total_241_pilot_stockdays": len(covered) + recovered,
+            "qmt_cache_download_called": False,
+            "formal_parquet_written": False, "market_task_changed": False,
+            "no_automatic_redownload": True}
+
+
 def run(root,workspace,stage,work,*,action="plan",
         download=False,allow_cache_mutation=False,reader=None,emit=print):
     import qmt_backtest_bulk_private as B
     import qmt_backtest_calibrated_overlay as O
     import market_month_storage as S
     import local_layout as L
-    I.require(action in ("plan","one-download"),
+    I.require(action in ("plan","one-download","recover-existing"),
               "OCT_PILOT_ACTION_INVALID")
     I.require((not download and not allow_cache_mutation)
-              if action=="plan" else (download and allow_cache_mutation),
+              if action in ("plan", "recover-existing") else (download and allow_cache_mutation),
               "OCT_PILOT_EXPLICIT_BOTH_FLAGS_REQUIRED")
+    if action == "recover-existing":
+        return recover_existing(root, workspace, stage, work, reader=reader, emit=emit)
     doc=plan(root,workspace,stage,work)
     intent=intent_path(work,doc)
     if action=="plan":
@@ -147,7 +217,7 @@ def main(argv=None):
     ap.add_argument("--workspace",type=Path,required=True)
     ap.add_argument("--stage",type=Path,required=True)
     ap.add_argument("--bulk-work",type=Path,required=True)
-    ap.add_argument("--action",choices=("plan","one-download"),default="plan")
+    ap.add_argument("--action",choices=("plan","one-download","recover-existing"),default="plan")
     ap.add_argument("--download",action="store_true")
     ap.add_argument("--allow-qmt-cache-mutation",action="store_true")
     a=ap.parse_args(argv)

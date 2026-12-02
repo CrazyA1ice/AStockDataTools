@@ -146,7 +146,7 @@ def run(root,workspace,stage,work,*,action="plan",download=False,
                     "format":FORMAT,"old_sha":sha,"bridge_identity":identity,
                     "job":job,"formal_parquet_written":False,
                     "status":"ATTEMPT_NOT_SUCCESS_RECEIPT"}))
-                emit("OCT_BULK_DOWNLOAD="+json.dumps({"batch":executed+1,**job}),flush=True)
+                emit("OCT_BULK_DOWNLOAD="+json.dumps({"batch":executed+1,**job}))
                 reader.download_history_data2(job["stocks"],period="1m",
                     start_time=start.strftime("%Y%m%d"),end_time=end.strftime("%Y%m%d"),
                     callback=None,incrementally=False)

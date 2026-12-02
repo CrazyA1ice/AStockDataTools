@@ -134,6 +134,52 @@ class OctPilotTests(unittest.TestCase):
             self.assertTrue(P.intent_path(work,p).is_file())
             self.assertEqual(len(sdk.calls),1)
 
+    def test_12_recover_existing_refuses_mutation_flags(self):
+        with self.assertRaisesRegex(ValueError, "EXPLICIT_BOTH_FLAGS"):
+            P.run("R","W","S","B",action="recover-existing",
+                  download=True,allow_cache_mutation=True)
+
+    def test_13_recover_original_intent_skips_already_covered_and_never_downloads(self):
+        from datetime import date
+        codes=P.pilot_select(fake_source_keys(),set(),set())
+        old={(P.DAY,c.split(".")[1]+c.split(".")[0]) for c in codes}
+        first=codes[0]
+        covered={(P.DAY,first.split(".")[1]+first.split(".")[0])}
+        intent={"old_240_physical_sha256":"a"*64,
+                "pinned_bridge_identity_sha256":"b"*64}
+        sdk=FakeSDK()
+        outcomes=[{"status":"PRIVATE_241_RECOVERED_AND_CALIBRATED"}]+[
+            {"status":"INCOMPLETE_QMT_CACHE_NOT_WRITTEN"} for _ in range(18)]
+        with patch.object(P,"load_existing_intent",
+                          return_value=(Path("intent.json"),intent,codes)), \
+             patch("paid241_repair_inventory_readonly.old_month",return_value=(old,"a"*64)), \
+             patch("paid241_repair_inventory_readonly.pinned_bridge_sources",
+                   return_value=(set(),"b"*64)), \
+             patch("paid241_repair_inventory_readonly.verified_overlay_sources",
+                   return_value=(covered,1)), \
+             patch("local_layout.hash_file",return_value="a"*64), \
+             patch("market_month_storage.target_path",return_value=Path("old")), \
+             patch("qmt_backtest_calibrated_overlay.load_cal",return_value=({}, "c"*64)), \
+             patch("paid241_nov_missing_cache_stage.cache_one",return_value=outcomes) as cache:
+            result=P.run("R","W","S","B",action="recover-existing",reader=sdk)
+        self.assertEqual(cache.call_args.args[3],codes[1:])
+        self.assertEqual(result["already_covered_stockdays"],1)
+        self.assertEqual(result["new_private_241_recovered"],1)
+        self.assertEqual(result["incomplete_qmt_241"],18)
+        self.assertEqual(result["total_241_pilot_stockdays"],2)
+        self.assertFalse(result["qmt_cache_download_called"])
+        self.assertEqual(sdk.calls,[])
+
+    def test_14_intent_with_wrong_scope_is_rejected(self):
+        with TemporaryDirectory() as t:
+            work=Path(t)/"AStockDataTools"/"ParquetLiveSync"/"work"/"qmt_backtest_bulk"
+            path=P.intent_path(work,None)
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"format":P.FORMAT,"date":"2026-10-09"}),
+                            encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"EXISTING_INTENT_INVALID"):
+                P.load_existing_intent(work)
+
     def test_11_cannot_write_241_formal_month_or_run_schedule(self):
         text=(HERE/"paid241_oct_guarded_download_pilot.py").read_text(
             encoding="utf-8")

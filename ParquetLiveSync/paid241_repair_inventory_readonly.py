@@ -167,15 +167,26 @@ def verified_overlay_sources(root, bulk_work):
     require(cal["status"] == "PAID_1MIN_THREE_CATEGORY_REAL_ANCHORS",
             "REPAIR_OVERLAY_CALIBRATION_MISSING")
     keys = set()
+    bj_context = None
     for receipt_path in receipts:
         receipt = O._load(receipt_path)
         stock = B.normal_stock(receipt.get("stock"))
+        expected_sha = cal_sha
+        if stock.endswith(".BJ"):
+            if bj_context is None:
+                import paid241_bj_calibration as BJ
+                bj_context = BJ.load(root, work)
+            bj_cal, expected_sha = bj_context
+            gate = bj_cal["categories"]["BJ"]["gate"]
+            require(receipt.get("volume_factor") == gate["volume"]["factor"]
+                    and receipt.get("amount_factor") == gate["amount"]["factor"],
+                    "REPAIR_BJ_OVERLAY_FACTOR_MISMATCH")
         days = receipt.get("accepted_days")
         window = receipt.get("window")
         require(receipt.get("format") == O.FORMAT
                 and receipt.get("status") == "CALIBRATED_ANCHOR_CATEGORY_ONLY"
                 and receipt.get("period") == "1min"
-                and receipt.get("calibration_sha256") == cal_sha
+                and receipt.get("calibration_sha256") == expected_sha
                 and receipt.get("native_0930_preserved") is True
                 and receipt.get("market_files_written") is False
                 and type(days) is list and days == sorted(set(days))

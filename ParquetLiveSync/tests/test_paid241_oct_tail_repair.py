@@ -58,7 +58,7 @@ class TailTests(unittest.TestCase):
     def test_06_no_cross_exchange_or_noncontiguous_requests(self):
         for purpose,codes,days in (("bj",["000001.SZ"],[D[0]]),
                 ("sz",["000001.SZ"],list(D)),("bj",["920000.BJ"],[D[0],D[2]]),
-                ("bj_anchor",["920000.BJ"],[D[0]])):
+                ("bj_anchor",["920000.BJ"],[D[1]])):
             with self.assertRaises(ValueError):
                 R.attempt_keys(purpose,codes,days)
 
@@ -91,6 +91,27 @@ class TailTests(unittest.TestCase):
                "status":"PRIVATE_241_RECOVERED_AND_CALIBRATED"}]):
             self.assertEqual(R.recover_keys("r","w",keys,({}, "s"),object(),
                               Attempts(),"sz",lambda _:None),keys)
+
+    def test_10_legacy_reference_requires_exact_239_and_sha(self):
+        doc=receipt(*(gate(f"92000{i}.BJ") for i in range(3)))
+        doc.update(reference_kind=BJ.LEGACY_KIND,anchor_day="2026-10-08",
+                   legacy_reference_sha256=BJ.LEGACY_SHA)
+        for entry in doc["anchors"]:
+            entry["gate"]["overlap_pairs"]=239
+        self.assertEqual(BJ.validated(doc)["categories"]["BJ"]["gate"]["volume"]["factor"],100.)
+        doc["anchors"][0]["gate"]["overlap_pairs"]=241
+        with self.assertRaisesRegex(ValueError,"ANCHOR_INVALID"):
+            BJ.validated(doc)
+        doc["anchors"][0]["gate"]["overlap_pairs"]=239
+        doc["legacy_reference_sha256"]="wrong"
+        with self.assertRaisesRegex(ValueError,"IDENTITY_INVALID"):
+            BJ.validated(doc)
+
+    def test_11_oct8_BJ_anchor_is_allowed_only_as_specific_reference(self):
+        self.assertEqual(R.attempt_keys("bj_anchor",["920001.BJ"],[D[0]]),
+                         {("bj_anchor","920001.BJ",D[0])})
+        with self.assertRaisesRegex(ValueError,"ANCHOR_SCOPE"):
+            R.attempt_keys("bj_anchor",["920001.BJ"],[D[1]])
 
     def test_09_explicit_download_flags_required(self):
         with self.assertRaisesRegex(ValueError,"EXPLICIT_DOWNLOAD_FLAGS"):

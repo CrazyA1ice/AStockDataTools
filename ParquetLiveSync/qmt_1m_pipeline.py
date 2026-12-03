@@ -131,8 +131,10 @@ def factor_fit(pairs, field):
             "positive_pairs":len(pairs)}
 
 
-def overlap_calibrate(code, source, old):
+def overlap_calibrate(code, source, old, *, bj_anchor=False):
     canonical_code = L.normal_symbol(code)
+    if bj_anchor and not (canonical_code.startswith('BJ') and len(canonical_code) == 8):
+        raise ValueError('QMT_BJ_ANCHOR_SCOPE_INVALID')
     stamp_rows=[{**row,"ts":stamp_ms(row["datetime_cn"])} for row in source]
     trials=[]
     for minute in OFFSET_MINUTES:
@@ -168,7 +170,7 @@ def overlap_calibrate(code, source, old):
                      for k in ("open","high","low","close"))]
     if len(price_pairs)<140:
         raise ValueError(f"QMT_PAID_NOT_ENOUGH_EXACT_PRICE_PAIRS {code}")
-    return {"category":category(code),"symbol":code,
+    return {"category":"BJ" if bj_anchor else category(code),"symbol":code,
             "offset_ms":minute*60000,"overlap_pairs":len(pairs),
             "price_fit":round(fit,5),"normalized_price_error":round(loss,8),
             "volume":factor_fit(price_pairs,"volume"),

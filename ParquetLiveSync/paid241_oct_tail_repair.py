@@ -126,6 +126,7 @@ def recover_keys(root,work,keys,context,reader,attempts,purpose,emit):
     missing=keys-done
     fresh={(d,s) for d,s in missing
            if (purpose,B.normal_stock(s),d) not in attempts.seen
+           and ("bj_anchor",B.normal_stock(s),d) not in attempts.seen
            and (outcomes[(d,s)]["status"]=="INCOMPLETE_QMT_CACHE_NOT_WRITTEN"
                 or "Invalid QMT OHLC price" in outcomes[(d,s)].get("reason",""))}
     consecutive_zero=0
@@ -147,6 +148,35 @@ def recover_keys(root,work,keys,context,reader,attempts,purpose,emit):
     for k in sorted(keys-done):
         emit("OCT_TAIL_UNRESOLVED="+json.dumps(outcomes[k],sort_keys=True))
     return done
+
+def raw_price_diagnostics(reader, keys, emit):
+    """Inspect invalid native rows exactly as cached, without filling prices."""
+    from qmt_1m_probe import parse_time
+    import math
+    for day,sym in sorted(keys):
+        code=B.normal_stock(sym)
+        try:
+            d=date.fromisoformat(day)
+            frame=B.read_qmt(reader,[code],"1m",d,d).get(code)
+            samples=[]
+            invalid=0
+            total=0
+            if frame is not None:
+                for index,row in frame.iterrows():
+                    total+=1
+                    vals={k:float(row[k]) for k in B.FIELDS}
+                    if any(not math.isfinite(vals[k]) or vals[k]<=0
+                           for k in B.FIELDS[:4]):
+                        invalid+=1
+                        if len(samples)<8:
+                            samples.append({"time":parse_time(row["time"] if "time" in frame.columns else index).isoformat(),
+                              **{k:v if math.isfinite(v) else str(v) for k,v in vals.items()}})
+            emit("OCT_TAIL_RAW_PRICE="+json.dumps({"day":day,"stock":code,
+                   "cached_rows":total,"nonpositive_or_nonfinite_price_rows":invalid,
+                   "samples":samples,"synthetic_correction":False},sort_keys=True))
+        except (ValueError,TypeError,KeyError,RuntimeError,OSError) as exc:
+            emit("OCT_TAIL_RAW_PRICE_REVIEW="+json.dumps({"day":day,"stock":code,
+                "reason":str(exc)[:160]},sort_keys=True))
 
 def run(root,workspace,stage,work,*,download=False,allow_cache_mutation=False,
         reader=None,emit=print):
@@ -171,6 +201,7 @@ def run(root,workspace,stage,work,*,download=False,allow_cache_mutation=False,
     recovered=set()
     if sz:
         recovered|=recover_keys(root,work,sz,O.load_cal(root,work),reader,attempts,"sz",emit)
+        raw_price_diagnostics(reader,sz-recovered,emit)
     bj_error=None
     if bj:
         try:

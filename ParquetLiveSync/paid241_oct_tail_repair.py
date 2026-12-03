@@ -50,7 +50,7 @@ def jobs(keys, *, singleton=False):
 def attempt_keys(purpose, codes, days):
     codes=B.stock_list(codes)
     if purpose=="bj_anchor":
-        I.require(days==["2026-09-30"] and all(c.endswith(".BJ") for c in codes),
+        I.require(days in (["2026-09-30"],["2026-10-08"]) and all(c.endswith(".BJ") for c in codes),
                   "TAIL_ANCHOR_SCOPE")
     elif purpose in ("bj","sz"):
         market=".BJ" if purpose=="bj" else ".SZ"

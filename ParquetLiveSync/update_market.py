@@ -29,6 +29,11 @@ import market_source_adapters as X
 from qmt_1m_probe import FIELDS, normalize_code
 
 FORMAT = "one_command_qmt_market_update_v1"
+# Actual 2026-11-27 QMT/TDX DAY overlap: 357 full native BJ stockdays,
+# 322 first-failure volume discrepancies; 12 logged samples show native lots
+# versus TDX local shares. Legacy Oct same-minute ×1 is NOT a shares proof.
+BJ_DAILY_GATE = {"offset_ms":0,"volume_factor":100.0,"amount_factor":1.0}
+BJ_DAILY_UNIT_EVIDENCE = "2026-11-27_QMT_TDX_DAY_NATIVE_LOTS_TO_LOCAL_SHARES"
 BOOTSTRAP_START = date(2026, 10, 14)
 BOOTSTRAP_END = date(2026, 11, 12)
 BASELINE_OCT_DAYS = ["2026-10-08", "2026-10-09",
@@ -317,7 +322,7 @@ def normal_qmt_day(raw, code, day, expected, calibration, *, bj_gate=None,
     if [(stamp.hour, stamp.minute) for stamp in clock] != sorted(P.GRID):
         raise ValueError("PAID_241_NATIVE_SOURCE_GRID_MISMATCH")
     if L.normal_symbol(code).startswith("BJ"):
-        if bj_gate is None or bj_gate != {"offset_ms":0,"volume_factor":1.0,"amount_factor":1.0}:
+        if bj_gate is None or bj_gate != BJ_DAILY_GATE:
             raise ValueError("BJ_DAILY_REQUIRES_INDEPENDENT_CALIBRATION")
         gate=bj_gate
     else:
@@ -486,8 +491,10 @@ def stage_day(root, day, reference, calib, sources_config, *,
                 or meta.get("sha256") != L.hash_file(output)
                 or meta.get("expected_stock_days") != len(reference)
                 or (any(s.startswith("BJ") for s in reference)
-                    and meta.get("expected_stockdays_by_market") !=
-                        dict(Counter(s[:2] for s in reference)))):
+                    and (meta.get("expected_stockdays_by_market") !=
+                        dict(Counter(s[:2] for s in reference))
+                         or meta.get("bj_daily_unit_evidence")!=BJ_DAILY_UNIT_EVIDENCE
+                         or meta.get("bj_daily_gate")!=BJ_DAILY_GATE))):
             raise ValueError("Saved daily candidate SHA changed")
         return output, meta
     scratch = folder / (day.isoformat() + ".parquet.part")
@@ -499,11 +506,17 @@ def stage_day(root, day, reference, calib, sources_config, *,
         import paid241_bj_calibration as BJ
         context,seal=BJ.load(root,Path(workspace).parent/"qmt_backtest_bulk")
         gate=context["categories"]["BJ"]["gate"]
-        bj_gate={"offset_ms":gate["offset_ms"],"volume_factor":gate["volume"]["factor"],
-                 "amount_factor":gate["amount"]["factor"]}
-        if bj_gate!={"offset_ms":0,"volume_factor":1.0,"amount_factor":1.0}:
-            raise ValueError("BJ_DAILY_CALIBRATION_NOT_PINNED_UNIT_FACTORS")
+        if (gate["offset_ms"]!=0 or gate["amount"]["factor"]!=1.0
+                or seal!="79ab127bcce0c2173cec17f4e2d6e67710a8c62a8507b3a044c58608acaf98b2"):
+            raise ValueError("BJ_DAILY_LEGACY_TIME_AMOUNT_REFERENCE_CHANGED")
+        # Do not reuse a legacy-minute volume ratio as an independent DAY
+        # unit conversion. The normal admission gate checks every scaled
+        # stock-day's actual DAY volume, amount and OHLC.
+        bj_gate=dict(BJ_DAILY_GATE)
         progress("MARKET_DAILY_BJ_CALIBRATION="+seal)
+        progress("MARKET_DAILY_BJ_UNIT_POLICY="+json.dumps({
+            "legacy_minute_volume_factor":gate["volume"]["factor"],
+            "daily_gate":bj_gate,"evidence":BJ_DAILY_UNIT_EVIDENCE},sort_keys=True))
     day_advisories=[]
     bj_ready,bad=_bj_daily_candidates(xtdata,day,reference,calib,bj_gate,
         sources_config.get("max_failure_fraction",.02),day_advisories,progress) if bj_gate else ({},{})
@@ -605,6 +618,8 @@ def stage_day(root, day, reference, calib, sources_config, *,
                    "examples": quote_advisory_examples,
                    "not_independent_evidence_of_corruption": True},
                "day_zero_turnover_quote_only_advisories":day_advisories,
+               "bj_daily_gate":bj_gate,
+               "bj_daily_unit_evidence":BJ_DAILY_UNIT_EVIDENCE if bj_gate else None,
                "expected_stockdays_by_market":dict(Counter(c[:2] for c in codes)),
                "quarantined_stockdays_by_market":dict(Counter(c[:2] for c in bad)),
                "sampled_minute_sources": check, "production_merge_authorized": False}

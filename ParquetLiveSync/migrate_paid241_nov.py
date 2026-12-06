@@ -29,7 +29,7 @@ def require(ok,msg):
 
 def sha(path):
     path=Path(path)
-    require(not path.is_symlink(),"MIGRATION_LINKED_PATH:"+str(path))
+    require(not path.is_symlink() and (not path.exists() or path.is_file()),"MIGRATION_UNSAFE_PATH:"+str(path))
     return L.hash_file(path) if path.is_file() else None
 
 def paths(root,workspace,folder):
@@ -181,6 +181,7 @@ def prepare(root,workspace,work,folder,targets,emit):
     require(len(old_keys)==N and stockdays(candidate)==old_keys
             and S._verify_paid_241_physical_month(candidate,MONTH)==N,
             "MIGRATION_1MIN_EXACT_KEYS")
+    require(not list(workspace.glob("intent-*.json")),"MIGRATION_EXISTING_UPDATER_INTENT")
     before={k:sha(p) for k,p in targets.items()}
     # Private derived rules retain the existing purchased-format calibration.
     rules=read_rules(root,workspace,state)
@@ -231,6 +232,10 @@ def commit(root,workspace,folder,targets,journal,emit):
             and journal["root"]==str(L.storage_root(root).resolve())
             and set(journal["entries"])==set(targets),"MIGRATION_JOURNAL_SCOPE")
     entries=journal["entries"]
+    require(entries["1min"]["old"]==P.OLD and entries["minute_ledger"]["old"]==OLD_LEDGER_SHA
+            and journal["stockdays"]==N and journal["day_exception_sha256"]==EXCEPTION_SHA,
+            "MIGRATION_JOURNAL_PINNED_IDENTITY")
+    require(not list(workspace.glob("intent-*.json")),"MIGRATION_EXISTING_UPDATER_INTENT")
     require(sha(L.storage_root(root)/"day"/(MONTH+".parquet"))==DAY_SHA,"MIGRATION_DAY_CHANGED")
     backups=workspace/"backups"/"paid241-nov-migration"
     # Verify every old/new identity and all backups before ANY swap.

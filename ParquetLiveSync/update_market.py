@@ -640,10 +640,17 @@ def update(root, *, mode="auto", apply=True, requested_date=None,
             paid = Path(provider["paid_source_path"])
             if paid.is_symlink() or not paid.is_file() or L.hash_file(paid) != provider.get("paid_source_sha256"):
                 raise ValueError("Purchased calibration source changed; refusing daily QMT write")
-        for n in range((end - begin).days + 1):
-            day = begin + timedelta(days=n)
-            if day.weekday() >= 5:
-                continue
+        # Never advance the ledger past an earlier real trading day whose
+        # source is missing. Reuse the same verified exchange calendar as
+        # the existing eight-period orchestrator.
+        if apply:
+            from market_all_cycles import verified_qmt_trading_calendar
+            trading_days=sorted(d for d in verified_qmt_trading_calendar(end)
+                                if begin<=d<=end)
+        else:
+            trading_days=[begin+timedelta(days=n) for n in range((end-begin).days+1)
+                          if (begin+timedelta(days=n)).weekday()<5]
+        for day in trading_days:
             # Existing TDX DAY download, accepted Parquet source and local
             # monthly day materialization are reused, never reimplemented.
             current_month = state["periods"]["1min"].get(day.strftime("%Y-%m"))
@@ -658,6 +665,8 @@ def update(root, *, mode="auto", apply=True, requested_date=None,
                 reference = _reference_for_day(root, day)
             if not reference:
                 progress("MARKET_DAILY_NO_OFFICIAL_DAY=" + day.isoformat())
+                if apply:
+                    raise ValueError("MISSING_OFFICIAL_DAY_BLOCKS_LATER_TRADING_DATES:"+day.isoformat())
                 continue
             if not apply:
                 logs.append({"date": str(day), "status": "DRY_RUN",

@@ -7,9 +7,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import update_market as U
 
 DAY=date(2026,11,27)
-GATE={"offset_ms":0,"volume_factor":1.,"amount_factor":1.}
+GATE=dict(U.BJ_DAILY_GATE)
 RAW=[{"volume":100.,"amount":1000.} for _ in range(241)]
-REF={"volume":24100.,"amount":241000.}
+REF={"volume":2410000.,"amount":241000.}
 
 class SDK:
     def __init__(self):

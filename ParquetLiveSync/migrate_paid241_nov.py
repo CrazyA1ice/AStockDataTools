@@ -77,7 +77,7 @@ def make_cycles(candidate,folder,rules,minute_keys,targets,emit):
     out={}
     writers={}
     styles={}
-    new_keys={p:set() for p in D.PERIODS}
+    expected_labels={p:{} for p in D.PERIODS}
     buffers={p:[] for p in D.PERIODS}
     counts=Counter()
     preserved=Counter()
@@ -113,11 +113,13 @@ def make_cycles(candidate,folder,rules,minute_keys,targets,emit):
                         bars=D.aggregate_stock_day(rows,p,one_minute_offset_ms=0,
                             period_label_shift_ms=rule["timestamp_shift_from_1min_last_ms"],
                             volume_factor=rule["volume_factor"],amount_factor=rule["amount_factor"])
-                        for r in bars:
-                            k=(r["ts"],L.normal_symbol(r["symbol"]))
-                            require(k not in new_keys[p] and L.market_ts_day(r["ts"]).isoformat()==key[0],
-                                    "MIGRATION_DERIVED_KEY")
-                            new_keys[p].add(k)
+                        labels=tuple(r["ts"] for r in bars)
+                        require(len(set(labels))==len(labels) and all(
+                            L.market_ts_day(r["ts"]).isoformat()==key[0]
+                            and L.normal_symbol(r["symbol"])==key[1] for r in bars),
+                            "MIGRATION_DERIVED_KEY")
+                        prior=expected_labels[p].setdefault(key[0],labels)
+                        require(prior==labels,"MIGRATION_DERIVED_INCONSISTENT_LABELS")
                         buffers[p].extend(bars)
                         counts[p]+=len(bars)
                         if len(buffers[p])>=32768: flush(p)
@@ -127,19 +129,25 @@ def make_cycles(candidate,folder,rules,minute_keys,targets,emit):
             flush(p)
             require(counts[p]==N*(240//D.BARS[p]),"MIGRATION_DERIVED_COUNT:"+p)
             if targets[p].exists():
-                old_seen=set()
+                old_seen=defaultdict(int)
+                extra_seen=set()
+                indexes={d:{ts:i for i,ts in enumerate(labels)}
+                         for d,labels in expected_labels[p].items()}
                 with pq.ParquetFile(targets[p]) as pf:
                     for batch in pf.iter_batches(batch_size=65536):
                         kept=[]
                         for r in batch.to_pylist():
                             k=(r["ts"],L.normal_symbol(r["symbol"]))
                             day=(L.market_ts_day(r["ts"]).isoformat(),k[1])
-                            require(k not in old_seen,"MIGRATION_DUPLICATE_OLD_DERIVED_KEY:"+p)
-                            old_seen.add(k)
                             if day in minute_keys:
-                                require(k in new_keys[p],"MIGRATION_OLD_DERIVED_LABEL_WOULD_DISAPPEAR:"+p)
+                                idx=indexes[day[0]].get(k[0])
+                                require(idx is not None,"MIGRATION_OLD_DERIVED_LABEL_WOULD_DISAPPEAR:"+p)
+                                bit=1<<idx
+                                require(not old_seen[day]&bit,"MIGRATION_DUPLICATE_OLD_DERIVED_KEY:"+p)
+                                old_seen[day]|=bit
                             else:
-                                require(k not in new_keys[p],"MIGRATION_UNRELATED_KEY_COLLISION:"+p)
+                                require(k not in extra_seen,"MIGRATION_DUPLICATE_UNRELATED_KEY:"+p)
+                                extra_seen.add(k)
                                 kept.append(r)
                         if kept:
                             writers[p].write_table(pa.Table.from_pylist(kept,schema=S.SCHEMA))
@@ -269,7 +277,16 @@ def run(root,workspace,work,*,apply=False,emit=print):
         folder.mkdir(parents=True,exist_ok=True)
         targets=paths(root,workspace,folder)
         journal_path=folder/"journal.json"
-        journal=S._json(journal_path) if journal_path.exists() else prepare(root,workspace,work,folder,targets,emit)
+        if not journal_path.exists():
+            # Only exact disposable candidates produced by this program;
+            # immutable backups and source receipts are never removed.
+            for k,target in targets.items():
+                staged=folder/(k+target.suffix)
+                require(not staged.is_symlink(),"MIGRATION_STAGED_LINK")
+                staged.unlink(missing_ok=True)
+            journal=prepare(root,workspace,work,folder,targets,emit)
+        else:
+            journal=S._json(journal_path)
         if not apply:
             return {"status":"NOV_FIVE_PERIODS_PREPARED","stockdays":journal["stockdays"],
                     "derived_rows":journal["derived_counts"],"formal_parquet_written":False}

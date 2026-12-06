@@ -72,8 +72,11 @@ def stockdays(path):
                        for t,s in zip(batch.column(0).to_pylist(),batch.column(1).to_pylist()))
     return result
 
-def make_cycles(candidate,folder,rules,minute_keys,targets,emit):
+def make_cycles(candidate,folder,rules,minute_keys,targets,emit,*,legacy_keys=frozenset(),expected_stockdays=None,month_label="NOV"):
     """Replace exact repaired stock-days; preserve unrelated old keys verbatim."""
+    expected_stockdays=N if expected_stockdays is None else expected_stockdays
+    require(legacy_keys<=minute_keys,"MIGRATION_LEGACY_EXCEPTION_SCOPE")
+    repaired_keys=minute_keys-legacy_keys
     out={}
     writers={}
     styles={}
@@ -106,8 +109,16 @@ def make_cycles(candidate,folder,rules,minute_keys,targets,emit):
                     key=(L.market_ts_day(r["ts"]).isoformat(),L.normal_symbol(r["symbol"]))
                     groups[key].append(r)
                 for key,rows in groups.items():
-                    require(key not in seen and len(rows)==241,"MIGRATION_BAD_1MIN_GROUP")
+                    require(key not in seen and len(rows)==(240 if key in legacy_keys else 241),
+                            "MIGRATION_BAD_1MIN_GROUP")
                     seen.add(key)
+                    if key in legacy_keys:
+                        # Retain these exact original higher-cycle rows below.
+                        # Never derive a synthetic 09:30 or claim 241 coverage.
+                        from paid241_repair_inventory_readonly import stockday_counts_from_rows
+                        require(stockday_counts_from_rows(((r["ts"],r["symbol"]) for r in rows),
+                                key[0][:7],old=True)=={key},"MIGRATION_LEGACY_GRID")
+                        continue
                     for p in D.PERIODS:
                         rule=rules[p]
                         bars=D.aggregate_stock_day(rows,p,one_minute_offset_ms=0,
@@ -123,11 +134,11 @@ def make_cycles(candidate,folder,rules,minute_keys,targets,emit):
                         buffers[p].extend(bars)
                         counts[p]+=len(bars)
                         if len(buffers[p])>=32768: flush(p)
-                if (i+1)%1000==0: emit("NOV_MIGRATION_DERIVE_PROGRESS="+str(len(seen)))
+                if (i+1)%1000==0: emit(month_label+"_MIGRATION_DERIVE_PROGRESS="+str(len(seen)))
         require(seen==minute_keys,"MIGRATION_SOURCE_KEY_CONSERVATION")
         for p in D.PERIODS:
             flush(p)
-            require(counts[p]==N*(240//D.BARS[p]),"MIGRATION_DERIVED_COUNT:"+p)
+            require(counts[p]==(expected_stockdays-len(legacy_keys))*(240//D.BARS[p]),"MIGRATION_DERIVED_COUNT:"+p)
             if targets[p].exists():
                 old_seen=defaultdict(int)
                 extra_seen=set()
@@ -139,7 +150,7 @@ def make_cycles(candidate,folder,rules,minute_keys,targets,emit):
                         for r in batch.to_pylist():
                             k=(r["ts"],L.normal_symbol(r["symbol"]))
                             day=(L.market_ts_day(r["ts"]).isoformat(),k[1])
-                            if day in minute_keys:
+                            if day in repaired_keys:
                                 idx=indexes[day[0]].get(k[0])
                                 require(idx is not None,"MIGRATION_OLD_DERIVED_LABEL_WOULD_DISAPPEAR:"+p)
                                 bit=1<<idx

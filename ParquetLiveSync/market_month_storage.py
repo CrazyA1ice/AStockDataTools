@@ -32,6 +32,37 @@ SCHEMA = B.P.PRIVATE_SCHEMA
 FIELDS = ("open", "high", "low", "close", "volume", "amount")
 PAID_241_CONTRACT = "purchased_241_opening_plus_240_end_v2"
 
+# Historical October is immutable apart from the separately journaled repair.
+# The five physically preserved 240 stock-days do NOT satisfy strict v2.
+PAID_241_OCT_EXCEPTION_CONTRACT = "purchased_241_oct2026_five_legacy_240_exceptions_v1"
+OCT_LEGACY_EXCEPTIONS = (
+    ("2026-10-08", "BJ920088"),
+    ("2026-10-08", "SZ301139"),
+    ("2026-10-09", "SZ301139"),
+    ("2026-10-12", "SZ301139"),
+    ("2026-10-13", "SZ301139"),
+)
+OCT_REPAIR_SOURCE_SHA = "f774b5f9c20086a949cf4271c5417229dc02a03ca3eaab91a147c0023bd98837"
+OCT_PRE_REPAIR_SHA = "ca56f61861136577c18de7ad8ad2caa0c32d8f2bf171c08fe7d049bd980e3b48"
+
+
+def accepted_historical_contract(month, entry):
+    """Only the exact five known immutable October exceptions are allowed.
+    New ingests still must use the strict 241 contract; no generic 240 fallback.
+    """
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("minute_grid_contract") == PAID_241_CONTRACT:
+        return True
+    return (month == "2026-10"
+            and entry.get("minute_grid_contract") == PAID_241_OCT_EXCEPTION_CONTRACT
+            and entry.get("legacy_240_exceptions") == [list(k) for k in OCT_LEGACY_EXCEPTIONS]
+            and entry.get("native_241_stockdays") == 89975
+            and entry.get("rows") == 21685175
+            and entry.get("previous_sha256") == OCT_PRE_REPAIR_SHA
+            and "PAID241_REPAIR:"+OCT_REPAIR_SOURCE_SHA in entry.get("sources", []))
+
+
 
 def _json(path):
     path = Path(path)

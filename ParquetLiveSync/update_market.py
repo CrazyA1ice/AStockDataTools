@@ -193,7 +193,7 @@ def _reference_for_day(root, day):
     out = {}
     for bar in t.to_pylist():
         code = L.normal_symbol(bar["symbol"])
-        if (code[:2] not in ("SH", "SZ") or len(code) != 8
+        if (code[:2] not in ("SH", "SZ", "BJ") or len(code) != 8
                 or code[2:].isdigit() is False):
             continue
         if code in out:
@@ -300,7 +300,8 @@ def verify_materialized_ohlc(rows, expected):
 
 
 
-def normal_qmt_day(raw, code, day, expected, calibration):
+def normal_qmt_day(raw, code, day, expected, calibration, *, bj_gate=None,
+                   allow_zero_turnover_quote_only=False, day_advisory=None):
     """Calibrate one native 241-row QMT day to the purchased 241-row grid.
 
     The 09:30 source row is persisted separately, never merged into 09:31.
@@ -315,7 +316,12 @@ def normal_qmt_day(raw, code, day, expected, calibration):
         raise ValueError("QMT native minute outside requested date")
     if [(stamp.hour, stamp.minute) for stamp in clock] != sorted(P.GRID):
         raise ValueError("PAID_241_NATIVE_SOURCE_GRID_MISMATCH")
-    gate = B._calibration(calibration, code)
+    if L.normal_symbol(code).startswith("BJ"):
+        if bj_gate is None or bj_gate != {"offset_ms":0,"volume_factor":1.0,"amount_factor":1.0}:
+            raise ValueError("BJ_DAILY_REQUIRES_INDEPENDENT_CALIBRATION")
+        gate=bj_gate
+    else:
+        gate = B._calibration(calibration, code)
     # The old clock-offset fitting concerned TDX's 240 END-minute view;
     # a shifted 09:30 may no longer align with original paid 09:30.
     if gate["offset_ms"] != 0:
@@ -335,12 +341,35 @@ def normal_qmt_day(raw, code, day, expected, calibration):
                    for stamp in accepted["ts"].to_pylist()]
     if [(stamp.hour, stamp.minute) for stamp in clock_after] != sorted(P.GRID):
         raise ValueError("PAID_241_PURCHASED_MINUTE_LABEL_MISMATCH")
-    verify_materialized_ohlc(accepted.to_pylist(), expected)
+    materialized=accepted.to_pylist()
+    try:
+        verify_materialized_ohlc(materialized, expected)
+    except ValueError as exc:
+        if not allow_zero_turnover_quote_only or str(exc) not in (
+                "Independent official DAY materialized OHLC discrepancy: open",
+                "QMT materialized minute extrema exceed official DAY envelope"):
+            raise
+        from reconcile_paid241_nov_day_exceptions import exception_detail
+        detail=exception_detail(materialized,expected,str(exc))
+        if detail["classification"]!="ZERO_TURNOVER_QUOTE_ONLY":
+            raise
+        if day_advisory is not None:
+            day_advisory.append({"symbol":L.normal_symbol(code),"reason":str(exc),
+                                 "classification":detail["classification"]})
     return accepted
 
 def fetch_one(xtdata, code, day):
     """Only one missing day per code, not a repeated 90-day/history scan."""
-    return P.fetch_qmt(xtdata, code, day, day)
+    # Prefer existing full native QMT cache (including bulk-recovered history).
+    from qmt_backtest_bulk_private import read_qmt
+    from qmt_1m_probe import normalize_frame
+    try:
+        frame=read_qmt(xtdata,[code],"1m",day,day).get(code)
+        rows=normalize_frame(frame,code,day,day)
+        P.validate_full_days(rows,[day],code)
+        return rows
+    except (ValueError,KeyError,TypeError):
+        return P.fetch_qmt(xtdata, code, day, day)
 
 
 def stage_day(root, day, reference, calib, sources_config, *,
@@ -364,13 +393,28 @@ def stage_day(root, day, reference, calib, sources_config, *,
         meta = S._json(receipt)
         if (meta.get("format") != FORMAT or meta.get("date") != day.isoformat()
                 or meta.get("minute_grid_contract") != S.PAID_241_CONTRACT
-                or meta.get("sha256") != L.hash_file(output)):
+                or meta.get("sha256") != L.hash_file(output)
+                or meta.get("expected_stock_days") != len(reference)
+                or (any(s.startswith("BJ") for s in reference)
+                    and meta.get("expected_stockdays_by_market") !=
+                        dict(Counter(s[:2] for s in reference)))):
             raise ValueError("Saved daily candidate SHA changed")
         return output, meta
     scratch = folder / (day.isoformat() + ".parquet.part")
     if scratch.exists() or scratch.is_symlink():
         raise ValueError("Interrupted daily stage; inspect temporary source first")
     codes = sorted(reference)
+    bj_gate=None
+    if any(symbol.startswith("BJ") for symbol in codes):
+        import paid241_bj_calibration as BJ
+        context,seal=BJ.load(root,Path(workspace).parent/"qmt_backtest_bulk")
+        gate=context["categories"]["BJ"]["gate"]
+        bj_gate={"offset_ms":gate["offset_ms"],"volume_factor":gate["volume"]["factor"],
+                 "amount_factor":gate["amount"]["factor"]}
+        if bj_gate!={"offset_ms":0,"volume_factor":1.0,"amount_factor":1.0}:
+            raise ValueError("BJ_DAILY_CALIBRATION_NOT_PINNED_UNIT_FACTORS")
+        progress("MARKET_DAILY_BJ_CALIBRATION="+seal)
+    day_advisories=[]
     bad = {}
     valid = 0
     selected_samples = {}
@@ -379,15 +423,20 @@ def stage_day(root, day, reference, calib, sources_config, *,
     quote_advisory_examples = []
     import random
     target_count = int(sources_config.get("sample_stocks", 8))
+    # Existing cross-source minute adapters have SH/SZ-only coverage.
+    # BJ is independently checked against TDX DAY and its sealed unit anchor.
+    sample_codes=[c for c in codes if not c.startswith("BJ")]
     sample = set(random.Random(day.isoformat()).sample(
-        codes, min(target_count, len(codes)))) if codes else set()
+        sample_codes, min(target_count, len(sample_codes)))) if sample_codes else set()
     try:
         with pq.ParquetWriter(scratch, P.PRIVATE_SCHEMA, compression="zstd") as writer:
             for i, symbol in enumerate(codes, 1):
-                code = normalize_code(symbol)
+                code = symbol[2:]+".BJ" if symbol.startswith("BJ") else normalize_code(symbol)
                 try:
                     raw = fetch_one(xtdata, code, day)
-                    ready = normal_qmt_day(raw, code, day, reference[symbol], calib)
+                    ready = normal_qmt_day(raw, code, day, reference[symbol], calib,
+                               bj_gate=bj_gate,allow_zero_turnover_quote_only=True,
+                               day_advisory=day_advisories)
                     advisory = quote_only_bucket_advisories(ready.to_pylist())
                     if advisory:
                         quote_advisory_stock_days += 1
@@ -453,6 +502,9 @@ def stage_day(root, day, reference, calib, sources_config, *,
                    "bucket_counts": dict(sorted(quote_advisory_buckets.items())),
                    "examples": quote_advisory_examples,
                    "not_independent_evidence_of_corruption": True},
+               "day_zero_turnover_quote_only_advisories":day_advisories,
+               "expected_stockdays_by_market":dict(Counter(c[:2] for c in codes)),
+               "quarantined_stockdays_by_market":dict(Counter(c[:2] for c in bad)),
                "sampled_minute_sources": check, "production_merge_authorized": False}
         S._save(receipt, doc)
         progress("MARKET_DAILY_STAGED=" + json.dumps(
@@ -609,7 +661,7 @@ def update(root, *, mode="auto", apply=True, requested_date=None,
                 continue
             if not apply:
                 logs.append({"date": str(day), "status": "DRY_RUN",
-                             "official_sh_sz_stocks": len(reference)})
+                             "official_sh_sz_bj_stocks": len(reference)})
                 continue
             src, doc = stage_day(root, day, reference, calibration, cfg,
                                  progress=progress)

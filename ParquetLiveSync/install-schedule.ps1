@@ -78,8 +78,28 @@ foreach($month in $knownMonths){
         throw 'MARKET_SCHEDULE_PAID_241_LEDGER_FORMAT_INVALID'
     }
     $entry=$state.periods.'1min'.PSObject.Properties[$month]
-    if($null -eq $entry -or $entry.Value.minute_grid_contract -cne $paid241){
+    if($null -eq $entry){
         throw ('MARKET_SCHEDULE_PAID_241_MIGRATION_REQUIRED_MONTH_'+$month)
+    }
+    if($entry.Value.minute_grid_contract -cne $paid241){
+        # The only exception is the actual sealed October migration. This
+        # does not relax the strict new-day writer or admit a new 240 day.
+        if($month -cne '2026-10' -or
+           $entry.Value.minute_grid_contract -cne 'purchased_241_oct2026_five_legacy_240_exceptions_v1'){
+            throw ('MARKET_SCHEDULE_PAID_241_MIGRATION_REQUIRED_MONTH_'+$month)
+        }
+        $e=$entry.Value
+        foreach($property in @('legacy_240_exceptions','native_241_stockdays','rows','previous_sha256','sources')){
+            if($null -eq $e.PSObject.Properties[$property]){throw 'MARKET_SCHEDULE_OCT_EXCEPTION_LEDGER_MISSING_FIELD'}
+        }
+        $expected=@('2026-10-08|BJ920088','2026-10-08|SZ301139','2026-10-09|SZ301139','2026-10-12|SZ301139','2026-10-13|SZ301139')
+        $actual=@(foreach($key in $e.legacy_240_exceptions){if(@($key).Count -ne 2){throw 'MARKET_SCHEDULE_OCT_EXCEPTION_KEY_INVALID'};([string]$key[0]+'|'+[string]$key[1])})
+        if(($actual -join ';') -cne ($expected -join ';') -or
+           $e.native_241_stockdays -ne 89975 -or $e.rows -ne 21685175 -or
+           $e.previous_sha256 -cne 'ca56f61861136577c18de7ad8ad2caa0c32d8f2bf171c08fe7d049bd980e3b48' -or
+           @($e.sources) -cnotcontains 'PAID241_REPAIR:f774b5f9c20086a949cf4271c5417229dc02a03ca3eaab91a147c0023bd98837'){
+            throw 'MARKET_SCHEDULE_OCT_EXCEPTION_LEDGER_INVALID'
+        }
     }
 }
 Write-Host 'MARKET_SCHEDULE_PAID_241_LEGACY_MONTH_GUARD_PASS'

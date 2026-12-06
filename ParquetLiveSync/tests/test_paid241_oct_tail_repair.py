@@ -113,6 +113,35 @@ class TailTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"ANCHOR_SCOPE"):
             R.attempt_keys("bj_anchor",["920001.BJ"],[D[1]])
 
+    def test_12_cache_first_seals_three_before_optional_qmt_requests(self):
+        codes=["920000.BJ","920001.BJ","920002.BJ","920003.BJ","920004.BJ"]
+        with TemporaryDirectory() as t:
+            work=Path(t)/"AStockDataTools"/"ParquetLiveSync"/"work"/"qmt_backtest_bulk"
+            work.mkdir(parents=True)
+            def read(reader,stocks,*args):
+                code=stocks[0]
+                if code==codes[0]:
+                    raise Exception("cache miss")
+                if code==codes[4]:
+                    raise AssertionError("no fourth successful anchor needed")
+                return {code:object()}
+            def fit(code,source,original,**kwargs):
+                return gate(code,volume=1.)["gate"]
+            with patch.object(B,"plan_purchased",return_value={"paid_source_sha256":O.PAID_SHA}), \
+                 patch("minute_paid_calibration.source_day_rows",return_value=({},Path("p"),O.PAID_SHA)), \
+                 patch.object(BJ,"choose_anchors",return_value=codes), \
+                 patch.object(B,"read_qmt",side_effect=read) as reads, \
+                 patch("qmt_1m_probe.normalize_frame",return_value=[{"bar":1}]), \
+                 patch.object(B,"eligible_minute_days",return_value=({BJ.CAL_DAY:[1]},{})), \
+                 patch("qmt_1m_pipeline.overlap_calibrate",side_effect=fit):
+                cal,sha=BJ.get_or_create("root",work,codes,reader=object(),
+                       download_once=lambda *a: self.fail("must not download with sufficient cache"),
+                       emit=lambda _:None)
+            self.assertEqual(reads.call_count,4)
+            self.assertEqual(cal["categories"]["BJ"]["gate"]["volume"]["factor"],1.)
+            self.assertEqual(sha,B.sha_file(BJ.path_for(work)))
+            self.assertEqual(len(O._load(BJ.path_for(work))["anchors"]),3)
+
     def test_09_explicit_download_flags_required(self):
         with self.assertRaisesRegex(ValueError,"EXPLICIT_DOWNLOAD_FLAGS"):
             R.run("r","w","s","b",download=True)

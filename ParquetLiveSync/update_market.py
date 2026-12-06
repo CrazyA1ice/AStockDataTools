@@ -372,6 +372,96 @@ def fetch_one(xtdata, code, day):
         return P.fetch_qmt(xtdata, code, day, day)
 
 
+def _native_cache_day(xtdata, code, day):
+    from qmt_backtest_bulk_private import read_qmt
+    from qmt_1m_probe import normalize_frame
+    frame=read_qmt(xtdata,[code],"1m",day,day).get(code)
+    rows=normalize_frame(frame,code,day,day)
+    P.validate_full_days(rows,[day],code)
+    return rows
+
+
+def _bj_daily_candidates(xtdata, day, reference, calibration, bj_gate,
+                         max_failure_fraction, advisories, progress):
+    """Use the already proven BJ bulk SDK route for missing native stockdays.
+    Validate BJ separately before scanning SH/SZ. Full cached data that fail
+    the DAY gate are not downloaded again. No guessed unit conversion.
+    """
+    symbols=sorted(s for s in reference if s.startswith("BJ"))
+    ready={}
+    missing={}
+    bad={}
+    details=[]
+    downloads=0
+    def read(symbol):
+        return _native_cache_day(xtdata,symbol[2:]+".BJ",day)
+    def admit(symbol,raw):
+        try:
+            ready[symbol]=normal_qmt_day(raw,symbol[2:]+".BJ",day,
+                reference[symbol],calibration,bj_gate=bj_gate,
+                allow_zero_turnover_quote_only=True,day_advisory=advisories)
+            bad.pop(symbol,None)
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError) as exc:
+            bad[symbol]=type(exc).__name__+": "+str(exc)[:160]
+            if len(details)<12:
+                ref=reference[symbol]
+                details.append({"symbol":symbol,"reason":bad[symbol],
+                    "native_rows":len(raw),
+                    "native_volume":math.fsum(float(r["volume"]) for r in raw),
+                    "native_amount":math.fsum(float(r["amount"]) for r in raw),
+                    "day_volume":float(ref["volume"]),"day_amount":float(ref["amount"])})
+    for symbol in symbols:
+        try:
+            raw=read(symbol)
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError) as exc:
+            missing[symbol]=type(exc).__name__+": "+str(exc)[:160]
+            continue
+        admit(symbol,raw)
+    progress("MARKET_BJ_CACHE_FIRST="+json.dumps({"day":str(day),
+        "expected":len(symbols),"accepted":len(ready),"missing_native":len(missing),
+        "complete_native_rejected":len(bad)},sort_keys=True))
+    pending=list(missing)
+    for i in range(0,len(pending),20):
+        group=pending[i:i+20]
+        codes=[s[2:]+".BJ" for s in group]
+        try:
+            downloads+=1
+            xtdata.download_history_data2(codes,period="1m",
+                start_time=day.strftime("%Y%m%d"),end_time=day.strftime("%Y%m%d"),
+                callback=None,incrementally=False)
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError) as exc:
+            progress("MARKET_BJ_BATCH_DOWNLOAD_REVIEW="+json.dumps(
+                {"day":str(day),"stocks":codes,"reason":str(exc)[:180]}))
+        for symbol in group:
+            try:
+                raw=read(symbol)
+            except (ValueError,RuntimeError,TypeError,KeyError,OSError) as exc:
+                bad[symbol]=type(exc).__name__+": "+str(exc)[:160]
+                continue
+            admit(symbol,raw)
+        progress("MARKET_BJ_BATCH_PROGRESS="+json.dumps({"day":str(day),
+            "batch":downloads,"accepted":len(ready),"attempted_missing":i+len(group)}))
+    # A delayed last-stock cache result can become visible after later
+    # requests. Re-read just unresolved native keys once; no re-download.
+    for symbol in pending:
+        if symbol not in bad or symbol in ready:
+            continue
+        try:
+            raw=read(symbol)
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError):
+            continue
+        admit(symbol,raw)
+    report={"day":str(day),"expected":len(symbols),"accepted":len(ready),
+        "rejected":len(bad),"bulk_download_calls":downloads,
+        "reason_counts":dict(Counter(bad.values())),
+        "examples":[{"symbol":k,"reason":v} for k,v in sorted(bad.items())[:12]],
+        "day_comparison_examples":details}
+    progress("MARKET_BJ_DAILY_ADMISSION="+json.dumps(report,ensure_ascii=False,sort_keys=True))
+    if symbols and (not ready or len(ready)/len(symbols)<1.-max_failure_fraction):
+        raise ValueError("BJ_DAILY_COVERAGE_BLOCK:"+json.dumps(report,ensure_ascii=False,sort_keys=True))
+    return ready,bad
+
+
 def stage_day(root, day, reference, calib, sources_config, *,
               reader=None, progress=print,
               workspace=S.STATE_DIR):
@@ -415,7 +505,8 @@ def stage_day(root, day, reference, calib, sources_config, *,
             raise ValueError("BJ_DAILY_CALIBRATION_NOT_PINNED_UNIT_FACTORS")
         progress("MARKET_DAILY_BJ_CALIBRATION="+seal)
     day_advisories=[]
-    bad = {}
+    bj_ready,bad=_bj_daily_candidates(xtdata,day,reference,calib,bj_gate,
+        sources_config.get("max_failure_fraction",.02),day_advisories,progress) if bj_gate else ({},{})
     valid = 0
     selected_samples = {}
     quote_advisory_stock_days = 0
@@ -433,10 +524,15 @@ def stage_day(root, day, reference, calib, sources_config, *,
             for i, symbol in enumerate(codes, 1):
                 code = symbol[2:]+".BJ" if symbol.startswith("BJ") else normalize_code(symbol)
                 try:
-                    raw = fetch_one(xtdata, code, day)
-                    ready = normal_qmt_day(raw, code, day, reference[symbol], calib,
-                               bj_gate=bj_gate,allow_zero_turnover_quote_only=True,
-                               day_advisory=day_advisories)
+                    if symbol.startswith("BJ"):
+                        if symbol not in bj_ready:
+                            continue
+                        ready=bj_ready.pop(symbol)
+                    else:
+                        raw = fetch_one(xtdata, code, day)
+                        ready = normal_qmt_day(raw, code, day, reference[symbol], calib,
+                                   bj_gate=bj_gate,allow_zero_turnover_quote_only=True,
+                                   day_advisory=day_advisories)
                     advisory = quote_only_bucket_advisories(ready.to_pylist())
                     if advisory:
                         quote_advisory_stock_days += 1
@@ -454,6 +550,12 @@ def stage_day(root, day, reference, calib, sources_config, *,
                     progress("MARKET_DAILY_QMT_PROGRESS=" + str(day) + " " +
                              str(i) + "/" + str(len(codes)) +
                              " valid=" + str(valid))
+        if bad:
+            progress("MARKET_DAILY_REJECTIONS="+json.dumps({"day":str(day),
+                "markets":dict(Counter(s[:2] for s in bad)),
+                "reason_counts":dict(Counter(bad.values())),
+                "examples":dict(list(sorted(bad.items()))[:20])},
+                ensure_ascii=False,sort_keys=True))
         if (valid == 0 or valid / len(codes) <
                 (1. - sources_config.get("max_failure_fraction", .02))):
             raise ValueError("Too many missing/incompatible QMT stocks: " +

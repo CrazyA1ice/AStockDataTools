@@ -35,7 +35,7 @@ def native():
             for r in physical("2026-11-27","BJ920021")]
 
 def bj_gate():
-    return {"offset_ms":0,"volume_factor":1.0,"amount_factor":1.0}
+    return dict(U.BJ_DAILY_GATE)
 
 class OctCutoverTests(unittest.TestCase):
     def test_01_exact_october_exception_contract_not_general_240(self):
@@ -90,21 +90,21 @@ class OctCutoverTests(unittest.TestCase):
                 rows=pq.read_table(path).to_pylist()
                 self.assertEqual([r for r in rows if r["symbol"]==legacy],[preserved[p]])
                 self.assertEqual(sum(r["volume"] for r in rows if r["symbol"]==bj),24100.)
-    def test_05_BJ_cannot_inherit_SH_factor(self):
-        rows=native();ref={"open":10.,"high":10.,"low":10.,"close":10.,"volume":24100.,"amount":241000.}
+    def test_05_BJ_rejects_legacy_minute_factor_and_preserves_DAILY_shares(self):
+        rows=native();ref={"open":10.,"high":10.,"low":10.,"close":10.,"volume":2410000.,"amount":241000.}
         with self.assertRaisesRegex(ValueError,"BJ_DAILY_REQUIRES"):
             U.normal_qmt_day(rows,"920021.BJ",date(2026,11,27),ref,{},bj_gate=None)
         with self.assertRaisesRegex(ValueError,"BJ_DAILY_REQUIRES"):
-            U.normal_qmt_day(rows,"920021.BJ",date(2026,11,27),ref,{},bj_gate={**bj_gate(),"volume_factor":100.})
+            U.normal_qmt_day(rows,"920021.BJ",date(2026,11,27),ref,{},bj_gate={**bj_gate(),"volume_factor":1.})
         t=U.normal_qmt_day(rows,"920021.BJ",date(2026,11,27),ref,{},bj_gate=bj_gate())
         self.assertEqual(t.num_rows,241)
-        self.assertEqual(t["volume"][0].as_py(),100.)
+        self.assertEqual(t["volume"][0].as_py(),10000.)
         self.assertEqual(t["symbol"][0].as_py(),"BJ920021")
         self.assertIn(("BJ920021",date(2026,11,27)),D.grouped_source(t))
     def test_06_only_zero_turnover_quote_exception_admitted(self):
         rows=native()
         rows[0].update(open=9.,high=9.,low=9.,close=9.,volume=0.,amount=0.)
-        ref={"open":10.,"high":10.,"low":10.,"close":10.,"volume":24000.,"amount":240000.}
+        ref={"open":10.,"high":10.,"low":10.,"close":10.,"volume":2400000.,"amount":240000.}
         advisories=[]
         t=U.normal_qmt_day(rows,"920021.BJ",date(2026,11,27),ref,{},bj_gate=bj_gate(),
                    allow_zero_turnover_quote_only=True,day_advisory=advisories)

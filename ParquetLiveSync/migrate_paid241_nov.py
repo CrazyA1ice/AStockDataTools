@@ -178,9 +178,10 @@ def prepare(root,workspace,work,folder,targets,emit):
             and old["symbol_style"] in ("prefix","suffix","suffix_exchange"),
             "MIGRATION_OLD_LEDGER_MISMATCH")
     old_keys=stockdays(targets["1min"])
-    require(len(old_keys)==N and stockdays(candidate)==old_keys
-            and S._verify_paid_241_physical_month(candidate,MONTH)==N,
-            "MIGRATION_1MIN_EXACT_KEYS")
+    # The pinned candidate was already fully checked by November preflight.
+    # make_cycles checks each exact 241 grid and the full old stockday set
+    # again while constructing the actual four derived outputs.
+    require(len(old_keys)==N,"MIGRATION_OLD_STOCKDAY_COUNT")
     require(not list(workspace.glob("intent-*.json")),"MIGRATION_EXISTING_UPDATER_INTENT")
     before={k:sha(p) for k,p in targets.items()}
     # Private derived rules retain the existing purchased-format calibration.
@@ -194,8 +195,11 @@ def prepare(root,workspace,work,folder,targets,emit):
         with pq.ParquetFile(candidate) as reader,pq.ParquetWriter(min_path,S.SCHEMA,compression="zstd") as writer:
             for batch in reader.iter_batches(batch_size=65536):
                 writer.write_table(L.in_original_schema(pa.Table.from_batches([batch]),S.SCHEMA,old["symbol_style"]))
-    require(S._verify_paid_241_physical_month(min_path,MONTH)==N,"MIGRATION_STAGED_1MIN_GRID")
     min_sha=sha(min_path)
+    if old["symbol_style"]=="prefix":
+        require(min_sha==P.CANDIDATE,"MIGRATION_STAGED_1MIN_COPY_CHANGED")
+    else:
+        require(S._verify_paid_241_physical_month(min_path,MONTH)==N,"MIGRATION_STAGED_1MIN_GRID")
     state=copy.deepcopy(state)
     state["periods"]["1min"][MONTH]={**old,"sha256":min_sha,"rows":N*241,
         "minute_grid_contract":S.PAID_241_CONTRACT,"previous_sha256":P.OLD,

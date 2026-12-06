@@ -67,8 +67,19 @@ def load(root,work):
               "BJ_CAL_PAID_REFERENCE_CHANGED")
     if doc.get("reference_kind")==LEGACY_KIND:
         import market_month_storage as S
-        B.require(B.sha_file(S.target_path(root,"2026-10"))==LEGACY_SHA,
-                  "BJ_CAL_LEGACY_REFERENCE_CHANGED")
+        physical=S.target_path(root,"2026-10")
+        if B.sha_file(physical)!=LEGACY_SHA:
+            # After the exact October migration, retain the independent
+            # calibration reference in the immutable original backup.
+            workspace=B.check_work(work).parent/"market_update"
+            entry=S.state_for(root,workspace=workspace)["periods"]["1min"].get("2026-10")
+            backup=workspace/"backups"/"paid241-oct-migration"/"1min.parquet"
+            B.require(S.accepted_historical_contract("2026-10",entry)
+                      and entry.get("minute_grid_contract")==S.PAID_241_OCT_EXCEPTION_CONTRACT
+                      and entry.get("backup")==str(backup)
+                      and backup.is_file() and not backup.is_symlink()
+                      and B.sha_file(backup)==LEGACY_SHA,
+                      "BJ_CAL_LEGACY_REFERENCE_CHANGED")
     return cal,B.sha_file(path)
 
 def choose_anchors(original, *, legacy=False):

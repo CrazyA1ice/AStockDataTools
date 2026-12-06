@@ -64,8 +64,8 @@ def bootstrap(root, *, apply=True, progress=print, stage=B.P.BASE / "20261014_20
     )
     if any(
             state["periods"]["1min"].get(m) is not None
-            and state["periods"]["1min"][m].get("minute_grid_contract")
-            != S.PAID_241_CONTRACT for m in B.MONTHS):
+            and not S.accepted_historical_contract(m,state["periods"]["1min"][m])
+            for m in B.MONTHS):
         # Check BOTH existing months before writing EITHER month. A partial
         # bootstrap must never create a new 241 October month and then fail
         # on an already-present 240 November month.
@@ -77,6 +77,10 @@ def bootstrap(root, *, apply=True, progress=print, stage=B.P.BASE / "20261014_20
         # when bootstrap is already committed.
         progress("MARKET_BOOTSTRAP_ALREADY_INSTALLED_SKIP_HISTORY")
         return [{"status": "ALREADY_BOOTSTRAPPED", "months": list(B.MONTHS)}]
+    # Never bootstrap/append to the immutable mixed-grid October month.
+    if any(info.get("minute_grid_contract")==S.PAID_241_OCT_EXCEPTION_CONTRACT
+           for info in state["periods"]["1min"].values()):
+        raise ValueError("MIGRATED_OCTOBER_REQUIRES_COMPLETED_BOOTSTRAP_LEDGER")
     plan = B.resolve(root, stage, progress=progress)
     if (sum(len(codes) for codes in plan["expected"].values()) != 114749
             or plan["original"] + plan["recovered"] + plan["opening"] != 114739

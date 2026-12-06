@@ -126,33 +126,55 @@ def get_or_create(root,work,codes,*,reader,download_once,emit=print):
     emit("BJ_REFERENCE_SCOPE="+json.dumps({"day":str(day),"legacy_240_non_opening":legacy,
          "source_sha256":source_sha,"anchors":chosen},sort_keys=True))
     anchors=[]
+    pending=[]
+    def read_gate(code):
+        frame=B.read_qmt(reader,[code],"1m",day,day).get(code)
+        rows=normalize_frame(frame,code,day,day)
+        ok,gaps=B.eligible_minute_days(rows,[day])
+        B.require(len(ok)==1 and not gaps,"BJ_CAL_CACHE_NOT_241")
+        gate=overlap_calibrate(code,rows,original,bj_anchor=True)
+        B.require(gate["offset_ms"]==0 and gate["overlap_pairs"]==(239 if legacy else 241),
+                  "BJ_CAL_NONZERO_OFFSET_OR_WRONG_OVERLAP")
+        return {"stock":code,"gate":gate,
+                "native_sha256":hashlib.sha256(B.canonical(rows)).hexdigest()}
+    def accept(entry):
+        anchors.append(entry)
+        emit("BJ_ANCHOR_PASS="+json.dumps(entry,sort_keys=True))
+        # Seal as soon as the stated independent three-anchor criterion
+        # is met. Do not expose a successful calibration to extra QMT calls.
+        if len(anchors)<3:
+            return None
+        doc={"format":FORMAT,"anchor_day":str(day),
+             "paid_reference_sha256":O.PAID_SHA,"anchors":anchors,
+             "reference_kind":LEGACY_KIND if legacy else "DIRECT_PAID_241",
+             "legacy_reference_sha256":source_sha if legacy else None,
+             "market_files_written":False}
+        cal=validated(doc)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        B._write_once(target,B.canonical(doc))
+        return cal,B.sha_file(target)
+    # First recover available reference bars, including the four already
+    # successful Windows anchors. Network downloads are a second pass only.
     for code in chosen:
         try:
-            def read():
-                frame=B.read_qmt(reader,[code],"1m",day,day).get(code)
-                rows=normalize_frame(frame,code,day,day)
-                ok,gaps=B.eligible_minute_days(rows,[day])
-                B.require(len(ok)==1 and not gaps,"BJ_CAL_CACHE_NOT_241")
-                return rows
-            try:
-                rows=read()
-            except (ValueError,KeyError,TypeError):
-                download_once("bj_anchor",code,[str(day)])
-                rows=read()
-            gate=overlap_calibrate(code,rows,original,bj_anchor=True)
-            B.require(gate["offset_ms"]==0 and gate["overlap_pairs"]==(239 if legacy else 241),
-                      "BJ_CAL_NONZERO_OFFSET_OR_WRONG_OVERLAP")
-            anchors.append({"stock":code,"gate":gate,
-                        "native_sha256":hashlib.sha256(B.canonical(rows)).hexdigest()})
-            emit("BJ_ANCHOR_PASS="+json.dumps(anchors[-1],sort_keys=True))
-        except (ValueError,KeyError,TypeError,RuntimeError,OSError) as e:
-            emit("BJ_ANCHOR_REVIEW="+json.dumps({"stock":code,"reason":str(e)[:180]}))
-    doc={"format":FORMAT,"anchor_day":str(day),
-         "paid_reference_sha256":O.PAID_SHA,"anchors":anchors,
-         "reference_kind":LEGACY_KIND if legacy else "DIRECT_PAID_241",
-         "legacy_reference_sha256":source_sha if legacy else None,
-         "market_files_written":False}
-    cal=validated(doc)
-    target.parent.mkdir(parents=True,exist_ok=True)
-    B._write_once(target,B.canonical(doc))
-    return cal,B.sha_file(target)
+            entry=read_gate(code)
+        except Exception as exc:
+            pending.append(code)
+            emit("BJ_ANCHOR_CACHE_REVIEW="+json.dumps(
+                {"stock":code,"reason":str(exc)[:180]}))
+            continue
+        sealed=accept(entry)
+        if sealed is not None:
+            return sealed
+    for code in pending:
+        try:
+            download_once("bj_anchor",code,[str(day)])
+            entry=read_gate(code)
+        except Exception as exc:
+            emit("BJ_ANCHOR_REVIEW="+json.dumps(
+                {"stock":code,"reason":str(exc)[:180]}))
+            continue
+        sealed=accept(entry)
+        if sealed is not None:
+            return sealed
+    raise ValueError("BJ_CAL_THREE_ANCHORS_REQUIRED: "+str(len(anchors)))

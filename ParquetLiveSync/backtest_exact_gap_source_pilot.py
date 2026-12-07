@@ -177,17 +177,22 @@ def download(xtdata,work,kind,bucket,s,start,end):
         start_time=start.strftime("%Y%m%d"),end_time=end.strftime("%Y%m%d"),
         callback=None,incrementally=False)
 
-def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
+def select_minute_jobs(jobs,attempts,reviews,*,download_budget,month=None):
+    require(month in (None,"2026-10","2026-11"),"MINUTE_MONTH_SCOPE")
+    keys=sorted(rank(jobs,attempts),key=lambda k:(k[1].startswith("BJ"), k in attempts,
+                     -int(k[0].replace("-","")), -len(jobs[k]),k[1]))
+    return [k for k in keys if (month is None or k[0]==month)
+            and (not download_budget or (k not in attempts and k not in reviews))]
+
+def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,minute_month=None):
     dj,dr,mj,mr=plan(work)
     da,ma=attempted(work,"day",dj),attempted(work,"minute",mj)
     reviewed_m=reviewed_minute_jobs(work,mj,mr)
     dkeys=rank(dj,da)
     # Prioritize the nine SH/SZ gaps before the larger BJ backlog.
-    mkeys=sorted(rank(mj,ma),key=lambda k:(k[1].startswith("BJ"), k in ma,
-                     -int(k[0].replace("-","")), -len(mj[k]),k[1]))
+    mkeys=select_minute_jobs(mj,ma,reviewed_m,download_budget=download_budget,month=minute_month)
     if download_budget:
         dkeys=[k for k in dkeys if k not in da]
-        mkeys=[k for k in mkeys if k not in ma and k not in reviewed_m]
     # A wholly missing stock-year has no same-year calibration controls.
     # Prefer at least five observed dates for the first traded-source pilot;
     # retain wholly missing jobs in the plan, not as certified nontrading.
@@ -200,6 +205,8 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
     summary={"format":"exact_gap_source_pilot_v1",
              "day_keys":sum(map(len,dj.values())),"minute_keys":sum(map(len,mj.values())),
              "day_jobs_total":len(dj),"minute_jobs_total":len(mj),
+             "minute_month_scope":minute_month,
+             "minute_jobs_eligible_in_scope":len(mkeys),
              "day_jobs_previously_attempted":len(da),"minute_jobs_previously_attempted":len(ma),
              "minute_jobs_previously_reviewed":len(reviewed_m),
              "chosen_day_jobs":[[y,s,len(dj[(y,s)])] for y,s in chosen_d],
@@ -358,11 +365,12 @@ def main():
     p.add_argument("--probe",action="store_true")
     p.add_argument("--day-jobs",type=int,default=3)
     p.add_argument("--minute-jobs",type=int,default=3)
+    p.add_argument("--minute-month",choices=("2026-10","2026-11"))
     p.add_argument("--download-budget",type=int,default=0)
     a=p.parse_args()
     require(0<=a.day_jobs<=10 and 0<=a.minute_jobs<=30 and 0<=a.download_budget<=30,"BOUNDED_PILOT")
     require(not a.download_budget or a.probe,"DOWNLOAD_REQUIRES_PROBE")
-    kwargs=dict(day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe)
+    kwargs=dict(day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe,minute_month=a.minute_month)
     require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")
     if a.probe:
         import live_sync as LIVE

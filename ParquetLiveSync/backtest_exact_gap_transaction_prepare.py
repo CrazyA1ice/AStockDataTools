@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Prepare immutable November five-period append transaction, without swapping.
+
+Only the already accepted exact patch receipt is consumed. Old files are
+streamed once into private staging; original row values are not recalculated.
+No writes to the formal market tree or active ledgers. Apply is a separate
+step after the owner verifies this journal and scheduled update status.
+"""
+from __future__ import annotations
+import argparse
+import copy
+from datetime import datetime
+import json
+from pathlib import Path
+import backtest_exact_gap_source_pilot as P
+
+MONTH="2026-11"
+PERIOD_COUNTS={"1min":241,"5min":48,"15min":16,"30min":8,"60min":4}
+FORMAT="backtest_exact_append_transaction_v1"
+
+def validate_scope(doc):
+    P.require(doc.get("format")=="backtest_exact_five_period_patch_v1"
+              and doc.get("append_only_ready") is True
+              and doc.get("formal_market_files_written") is False,"PATCH_NOT_READY")
+    P.require(len(doc["months"])==1 and doc["months"][0]["month"]==MONTH,"NOVEMBER_ONLY")
+    m=doc["months"][0]
+    keys={tuple(k) for k in m["keys"]}
+    P.require(len(keys)==len(m["keys"])==m["stockdays"]==doc["stockdays"] and bool(keys),"PATCH_KEY_COUNT")
+    P.require(all(len(k)==2 and k[0].startswith(MONTH+"-") for k in keys),"PATCH_KEY_SCOPE")
+    P.require(m["append_only_ready"] is True and not m["existing_derived_conflicts"],"DERIVED_CONFLICT")
+    P.require(set(m["patches"])==set(PERIOD_COUNTS) and set(m["formal_sha256"])==set(PERIOD_COUNTS),"PATCH_PERIOD_SCOPE")
+    for p,n in PERIOD_COUNTS.items():
+        P.require(m["patches"][p]["rows"]==n*len(keys),"PATCH_ROW_COUNT:"+p)
+    return m,keys
+
+def stream_append(source,patch,dest,style,keys,period):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import local_layout as L
+    import market_month_storage as S
+    import backtest_targeted_market_contract as M
+    P.require(not dest.exists() and not dest.is_symlink(),"STAGE_EXISTS")
+    table=pq.read_table(patch)
+    P.require(table.schema==S.SCHEMA,"PATCH_SCHEMA")
+    rows=table.to_pylist()
+    by={}
+    for r in rows:
+        k=M.key(r)
+        by.setdefault(k,set())
+        P.require(r["ts"] not in by[k],"DUPLICATE_PATCH_TIMESTAMP")
+        by[k].add(r["ts"])
+    P.require(set(by)==keys and all(len(v)==PERIOD_COUNTS[period] for v in by.values()),"PATCH_ACTUAL_KEYS")
+    P.require(len(L.checked_records(table,target_year=2026,target_month=11))==len(rows),"PATCH_RECORDS")
+    old_count=0
+    with pq.ParquetFile(source) as reader:
+        P.require(reader.schema_arrow==S.SCHEMA,"SOURCE_SCHEMA")
+        expected_old=reader.metadata.num_rows
+        with pq.ParquetWriter(dest,S.SCHEMA,compression="zstd") as writer:
+            for batch in reader.iter_batches(batch_size=65536,use_threads=False):
+                writer.write_table(pa.Table.from_batches([batch]))
+                old_count+=batch.num_rows
+            P.require(old_count==expected_old,"OLD_ROW_CONSERVATION")
+            writer.write_table(L.in_original_schema(table,S.SCHEMA,style))
+    with pq.ParquetFile(dest) as pf:
+        P.require(pf.metadata.num_rows==old_count+len(rows) and pf.schema_arrow==S.SCHEMA,"STAGED_FOOTER")
+    observed=M.minute_groups(dest,keys)
+    P.require(set(observed)==keys,"STAGED_KEYS")
+    fields=("open","high","low","close","volume","amount")
+    expected={(M.key(r),r["ts"]):tuple(r[f] for f in fields) for r in rows}
+    actual={(M.key(r),r["ts"]):tuple(r[f] for f in fields) for values in observed.values() for r in values}
+    P.require(sum(map(len,observed.values()))==len(rows) and actual==expected,"STAGED_PATCH_VALUES")
+    return old_count,len(rows)
+
+def run(root,work,patch_dir):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import local_layout as L
+    import market_month_storage as S
+    import market_derived_cycles as D
+    import backtest_targeted_market_contract as M
+    import backtest_targeted_day_repair as H
+    import update_market as U
+    import migrate_paid241_nov as N
+    import finish_paid241_cutover as F
+    import prepare_paid241_nov_replacement as B
+    P.require(patch_dir.resolve().parent==work.resolve() and patch_dir.name.startswith("exact-five-period-patch-")
+              and not patch_dir.is_symlink(),"PATCH_DIR_SCOPE")
+    receipt=patch_dir/"receipt.json"
+    m,keys=validate_scope(P.load(receipt))
+    proof=N.sha(receipt)
+    base=L.storage_root(root)
+    workspace=work.parent/"market_update"
+    P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
+    state=S.state_for(root,workspace=workspace)
+    derived=D._ledger(root,workspace)
+    entry=state["periods"]["1min"][MONTH]
+    P.require(entry.get("minute_grid_contract")==S.PAID_241_CONTRACT,"MINUTE_CONTRACT")
+    targets={p:M.month_path(base,p,MONTH) for p in PERIOD_COUNTS}
+    targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
+    for p in D.PERIODS:targets["tx_"+p]=F.txpath(workspace,p,MONTH)
+    before={k:N.sha(v) for k,v in targets.items()}
+    P.require(entry["sha256"]==before["1min"]==m["formal_sha256"]["1min"],"MINUTE_SOURCE_DRIFT")
+    refs,day_sha=M.day_rows(base,MONTH)
+    P.require(day_sha==m["day_sha256"],"DAY_SOURCE_DRIFT")
+    for p in D.PERIODS:
+        e=derived["months"][p][MONTH]
+        P.require(e["sha256"]==before[p]==m["formal_sha256"][p] and e["source_month_sha256"]==before["1min"],"DERIVED_SOURCE_DRIFT:"+p)
+        F.validate_prior(targets["tx_"+p],p,MONTH,{before[p]})
+    for p in PERIOD_COUNTS:
+        P.require(not any(M.minute_groups(targets[p],keys).values()),"EXISTING_STOCKDAY:"+p)
+        patch=patch_dir/MONTH/(p+".parquet")
+        P.require(Path(m["patches"][p]["path"]).resolve()==patch.resolve() and N.sha(patch)==m["patches"][p]["sha256"],"PATCH_HASH:"+p)
+    source=pq.read_table(patch_dir/MONTH/"1min.parquet")
+    groups={}
+    for r in source.to_pylist():groups.setdefault(M.key(r),[]).append(r)
+    P.require(set(groups)==keys,"MINUTE_PATCH_SCOPE")
+    rules=N.read_rules(root,workspace,state)["periods"]
+    for k,rows in groups.items():
+        rows.sort(key=lambda r:r["ts"])
+        P.require(M.grid_type(rows)=="NATIVE_241" and H.valid(refs.get(k,{}) or {}),"GRID_OR_DAY")
+        U.verify_materialized_ohlc(rows,refs[k])
+    for p in D.PERIODS:
+        rule=rules[p];expected=[]
+        for k in sorted(keys):
+            expected.extend(D.aggregate_stock_day(groups[k],p,one_minute_offset_ms=0,
+                period_label_shift_ms=rule["timestamp_shift_from_1min_last_ms"],
+                volume_factor=rule["volume_factor"],amount_factor=rule["amount_factor"]))
+        actual=pq.read_table(patch_dir/MONTH/(p+".parquet")).to_pylist()
+        order=lambda r:(M.key(r),r["ts"])
+        P.require(sorted(actual,key=order)==sorted(expected,key=order),"DERIVED_PATCH_CHANGED:"+p)
+    folder=work/("exact-append-transaction-"+datetime.now(L.UTC8).strftime("%Y%m%d-%H%M%S-%f"))
+    folder.mkdir()
+    backups=folder/"backups"
+    files={};counts={}
+    for p in PERIOD_COUNTS:
+        with pq.ParquetFile(targets[p]) as pf:
+            first=next(pf.iter_batches(columns=["symbol"],batch_size=4096),None)
+        P.require(first is not None,"EMPTY_FORMAL_PERIOD")
+        style=L.symbol_style(pa.Table.from_batches([first]))
+        if p=="1min":P.require(style==entry["symbol_style"],"MINUTE_SYMBOL_STYLE")
+        dest=folder/(p+".parquet")
+        old,added=stream_append(targets[p],patch_dir/MONTH/(p+".parquet"),dest,style,keys,p)
+        P.require(added==m["patches"][p]["rows"],"ADDED_COUNT")
+        if p=="1min":P.require(old==entry["rows"],"OLD_LEDGER_COUNT")
+        files[p]=dest;counts[p]={"old_rows":old,"added":added,"total_rows":old+added}
+        print("EXACT_APPEND_STAGED="+json.dumps({"period":p,**counts[p]}),flush=True)
+    new=copy.deepcopy(state);new_entry=new["periods"]["1min"][MONTH]
+    new_entry.update(sha256=N.sha(files["1min"]),rows=counts["1min"]["total_rows"],
+                     previous_sha256=before["1min"],backup=str(backups/"1min.parquet"),
+                     sources=sorted(set(entry["sources"])|{"EXACT_GAP_APPEND:"+proof}))
+    for p in D.PERIODS:
+        derived["months"][p][MONTH].update(sha256=N.sha(files[p]),source_month_sha256=new_entry["sha256"])
+        k="tx_"+p;files[k]=folder/(k+".json")
+        S._save(files[k],F.txdoc(p,MONTH,before[p],N.sha(files[p]),
+            {"path":str(backups/(p+".parquet")),"sha256":before[p]},counts[p]["total_rows"],proof))
+    for k,doc in (("minute_ledger",new),("derived_ledger",derived)):
+        files[k]=folder/(k+".json");S._save(files[k],doc)
+    entries={}
+    for k,target in targets.items():
+        P.require(N.sha(target)==before[k],"TARGET_CHANGED:"+k)
+        backup=backups/(k+target.suffix)
+        if before[k]:B.backup_once(target,backup,before[k])
+        entries[k]={"old":before[k],"new":N.sha(files[k]),"backup":str(backup) if before[k] else None}
+    P.require(N.sha(receipt)==proof and N.sha(M.month_path(base,"day",MONTH))==day_sha,"EVIDENCE_CHANGED")
+    P.require(all(N.sha(targets[k])==v for k,v in before.items()),"FINAL_SOURCE_CHANGED")
+    journal={"format":FORMAT,"root":str(base.resolve()),"month":MONTH,"patch_receipt_sha256":proof,
+             "day_sha256":day_sha,"entries":entries,"counts":counts,"stockdays":len(keys),
+             "formal_market_files_written":False,"status":"PREPARED_NOT_APPLIED","run_dir":str(folder)}
+    S._save(folder/"journal.json",journal)
+    print("EXACT_APPEND_TRANSACTION_RESULT="+json.dumps({**journal,"journal_sha256":N.sha(folder/"journal.json")},sort_keys=True),flush=True)
+    return journal
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ("root","work","patch-dir"):p.add_argument("--"+name,type=Path,required=True)
+    a=p.parse_args()
+    P.require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")
+    import live_sync as LIVE
+    LIVE.WORK=a.work.resolve().parent
+    with LIVE.exclusive_writer():
+        run(a.root,a.work,a.patch_dir)
+
+if __name__=="__main__":main()

@@ -68,6 +68,7 @@ def grid_type(rows):
     return "ABSENT" if not slots else "INCOMPLETE_OR_WRONG_GRID"
 
 def formal_class(rows,ref):
+    rows=sorted(rows,key=lambda r:r["ts"])
     grid=grid_type(rows)
     if grid!="NATIVE_241":
         return grid
@@ -148,10 +149,30 @@ def latest_state(root,work):
                 days={str(L.market_ts_day(t)) for b in pf.iter_batches(columns=["ts"]) for t in set(b.column(0).to_pylist())}
                 checks[p]={"latest_file":str(target),"rows":pf.metadata.num_rows,"latest_bar_label":max(days) if days else None}
             cutoffs[p]=max(days) if days else None
-    latest_common=min((cutoffs[p] for p in ("1min",)+D.PERIODS+("day",) if cutoffs.get(p)),default=None)
+    daily_periods=("1min",)+D.PERIODS+("day",)
+    latest_common=min(cutoffs[p] for p in daily_periods) if all(cutoffs.get(p) for p in daily_periods) else None
     complete_keys=all(p in checks and checks[p].get("physical_sha_matches_ledger") is True
                       for p in ("1min",)+D.PERIODS+("day",))
     aligned=all(checks.get(p,{}).get("source_minute_sha_matches") is True for p in D.PERIODS)
+    recent_coverage=[]
+    for path in sorted((workspace/"daily").glob("2026-*.json")):
+        if path.stem<"2026-11-27":continue
+        rec=S._json(path)
+        if rec.get("format")!=U.FORMAT or rec.get("date")!=path.stem:
+            raise ValueError("RECENT_DAILY_RECEIPT_IDENTITY")
+        accepted=rec["stock_days_accepted"];expected=rec["expected_stock_days"]
+        bad=rec["quarantined"]
+        require(isinstance(bad,dict) and accepted+len(bad)==expected
+                and rec["rows"]==241*accepted and rec["minute_grid_contract"]==S.PAID_241_CONTRACT,
+                "RECENT_DAILY_RECEIPT_PARTITION:"+path.stem)
+        month=path.stem[:7];m=entries.get(month,{})
+        published=("DAILY:"+path.stem+":"+rec["sha256"]) in m.get("sources",[])
+        recent_coverage.append({"date":path.stem,"accepted":accepted,"expected":expected,
+            "quarantined":bad,"minute_candidate_sha256":rec["sha256"],
+            "committed_source_in_ledger":published,
+            "derived_dates_credited":all(path.stem in derived["months"][p].get(month,{}).get("processed_days",[]) for p in D.PERIODS),
+            "bj_volume_policy_verified":rec.get("bj_daily_gate")==U.BJ_DAILY_GATE if
+                rec.get("expected_stockdays_by_market",{}).get("BJ",0) else None})
     # Recent scheduled receipt is execution evidence, never inferred from Ready.
     run=work/"last-afternoon-unified.json"
     receipt=None
@@ -160,11 +181,11 @@ def latest_state(root,work):
         receipt={k:r.get(k) for k in ("format","status","invocation","china_start","finished_local","steps_expected","steps_completed","errors","validation","log_path")}
         receipt["receipt_sha256"]=L.hash_file(run)
     first_scheduled_run_after_recovery=bool(receipt and receipt.get("invocation")=="Scheduled"
-        and str(receipt.get("china_start",""))[:10]>="2026-12-07")
+        and str(receipt.get("china_start",""))[:19]>="2026-12-07T20:05:00")
     return {"cutoffs":cutoffs,"minute_and_day_common_cutoff":latest_common,
             "latest_minute_day_files_match_ledgers":complete_keys,
             "latest_derived_source_sha_aligned":aligned,
-            "latest_file_checks":checks,"last_unified_receipt":receipt,
+            "latest_file_checks":checks,"daily_receipt_coverage":recent_coverage,"last_unified_receipt":receipt,
             "post_cutover_scheduled_receipt_observed":first_scheduled_run_after_recovery,
             "closed_week_month_only":True}
 
@@ -231,7 +252,7 @@ def run(root,work,out,*,cache_budget=5,emit=print):
     ready=[];attempts=0
     if cache_budget:
         from xtquant import xtdata
-        retry=sorted((x for x in records if x["legacy_exception"] and x["classification"]!="NATIVE_241"),
+        retry=sorted((x for x in records if x["legacy_exception"] and x["classification"] in ("LEGACY_240","ABSENT","INCOMPLETE_OR_WRONG_GRID")),
                      key=lambda r:(r["day"],r["symbol"]))
         retry+=sorted((x for x in records if x["bj_history_window"] and x["classification"]=="ABSENT"),
                       key=lambda r:(r["day"],r["symbol"]))
@@ -298,7 +319,7 @@ def run(root,work,out,*,cache_budget=5,emit=print):
                              "prior_qmt_day":str(out/"qmt-day-gap-exact-review.json"),
                              "daily_sample":str(out/"last-day-repair.json")},
         "known_scope_limit":"no guarantee of every listed security or all historical bars; no fabricated zero-volume bars",
-        "safe_for_research":True,"actual_tradeability_certified":False}
+        "research_only":True,"actual_tradeability_certified":False}
     S._save(out/"backtest-data-contract.json",contract)
     emit("BACKTEST_MINUTE_REVIEW="+json.dumps(report,sort_keys=True))
     emit("BACKTEST_CONTRACT_STATUS="+json.dumps({"cutoffs":status["cutoffs"],

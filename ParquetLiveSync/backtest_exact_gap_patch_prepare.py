@@ -45,34 +45,32 @@ def run(root,work):
     minute_state=S.state_for(root,workspace=workspace)
     derived_state=D._ledger(root,workspace)
     rules=N.read_rules(root,workspace,minute_state)["periods"]
-    # The initial three receipts must never be reintroduced after their
-    # exact append. Only a pinned commit and the rebased current source
-    # allow them to be excluded; unrelated stale receipts still fail.
+    # Exclude only exact keys in a verified continuous committed chain.
     import backtest_exact_gap_transaction_apply as A
-    import backtest_exact_gap_transaction_prepare as T
     report=P.load(work/"minute-exact-review.json")["report"]
-    rebase=report.get("exact_append_rebase")
-    committed=set();old_proof=None;skipped=set()
-    if rebase:
-        P.require(rebase["journal_sha256"]==A.JOURNAL_SHA and rebase["patch_receipt_sha256"]==A.PATCH_SHA,"REBASE_IDENTITY")
-        jp=work/A.TRANSACTION_FOLDER/"journal.json"
-        pp=work/A.PATCH_FOLDER/"receipt.json"
-        P.require(A.sha(jp)==A.JOURNAL_SHA and A.sha(pp)==A.PATCH_SHA,"REBASE_PIN_CHANGED")
-        j=P.load(jp);m,committed=T.validate_scope(P.load(pp))
-        done=P.load(jp.parent/"complete.json")
-        P.require(done.get("status")=="EXACT_FIVE_PERIOD_APPEND_COMMITTED" and done.get("journal_sha256")==A.JOURNAL_SHA,"REBASE_COMMIT_MISSING")
-        old_proof=(A.DAY_SHA,j["entries"]["1min"]["old"])
-        new_sha=j["entries"]["1min"]["new"]
-        P.require(committed=={tuple(k) for k in rebase["committed_keys"]}
-                  and len(committed)==A.STOCKDAYS
-                  and rebase["month"]==T.MONTH
-                  and rebase["day_sha256"]==A.DAY_SHA
-                  and rebase["old_minute_sha256"]==old_proof[1]
-                  and rebase["new_minute_sha256"]==new_sha
-                  and report["minute_sha256"][T.MONTH]==new_sha,"REBASE_SCOPE")
-        P.require(A.sha(M.month_path(base,"day",T.MONTH))==A.DAY_SHA,"REBASE_DAY_CHANGED")
+    chain=P.rebase_chain(report)
+    committed={};skipped=set();tail=None
+    for proof in chain:
+        folder=work/proof.get("transaction_folder",A.TRANSACTION_FOLDER)
+        patch_dir=work/proof.get("patch_folder",A.PATCH_FOLDER)
+        j,m,keys,jsha,psha,dsha,count=A.binding(work,folder,patch_dir,proof["journal_sha256"])
+        done=P.load(folder/"complete.json")
+        P.require(done.get("status")=="EXACT_FIVE_PERIOD_APPEND_COMMITTED"
+                  and done.get("journal_sha256")==jsha and done.get("stockdays")==count
+                  and done.get("formal_market_files_written") is True,"REBASE_COMMIT_MISSING")
+        P.require(j["root"]==str(base.resolve()) and proof["month"]==j["month"]
+                  and proof["patch_receipt_sha256"]==psha and proof["day_sha256"]==dsha
+                  and proof["old_minute_sha256"]==j["entries"]["1min"]["old"]
+                  and proof["new_minute_sha256"]==j["entries"]["1min"]["new"]
+                  and keys=={tuple(k) for k in proof["committed_keys"]},"REBASE_SCOPE")
+        P.require(not keys&set(committed),"REBASE_DUPLICATE_KEYS")
+        for k in keys:committed[k]=(dsha,proof["old_minute_sha256"])
+        tail=j
+    if tail:
+        month=tail["month"]
+        P.require(A.sha(M.month_path(base,"day",month))==tail["day_sha256"],"REBASE_DAY_CHANGED")
         for p in ("1min",)+D.PERIODS:
-            P.require(A.sha(M.month_path(base,p,T.MONTH))==j["entries"][p]["new"],"REBASE_FORMAL_DRIFT:"+p)
+            P.require(A.sha(M.month_path(base,p,month))==tail["entries"][p]["new"],"REBASE_FORMAL_DRIFT:"+p)
     all_rows={};proofs={};receipts=[]
     for path in sorted(work.glob("exact-source-pilot-*/receipt.json")):
         doc=P.load(path)
@@ -94,7 +92,7 @@ def run(root,work):
             rows=sorted(rows,key=lambda r:r["ts"])
             P.require(M.grid_type(rows)=="NATIVE_241","CANDIDATE_BAD_GRID")
             if k in committed:
-                P.require(expected[k]==old_proof,"COMMITTED_CANDIDATE_SOURCE_MISMATCH")
+                P.require(expected[k]==committed[k],"COMMITTED_CANDIDATE_SOURCE_MISMATCH")
                 skipped.add(k)
                 continue
             if k in all_rows:
@@ -103,7 +101,7 @@ def run(root,work):
                 all_rows[k]=rows
                 proofs[k]=expected[k]
         receipts.append({"path":str(path),"receipt_sha256":N.sha(path),"candidate_sha256":sha,"stockdays":len(groups)})
-    P.require(skipped==committed,"COMMITTED_RECEIPT_KEYS_MISSING")
+    P.require(skipped==set(committed),"COMMITTED_RECEIPT_KEYS_MISSING")
     P.require(all_rows,"NO_NEW_VERIFIED_CANDIDATES")
     out=work/("exact-five-period-patch-"+datetime.now(L.UTC8).strftime("%Y%m%d-%H%M%S-%f"))
     out.mkdir()

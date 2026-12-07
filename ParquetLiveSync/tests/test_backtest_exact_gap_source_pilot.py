@@ -1,5 +1,8 @@
 """Pure planning regressions: no QMT, PyArrow or market access."""
 import sys
+import hashlib
+import json
+import tempfile
 from pathlib import Path
 from datetime import date
 import unittest
@@ -36,6 +39,54 @@ class ExactGapPilotTests(unittest.TestCase):
                          p/"download_attempts"/"2025-SH600000.json")
         self.assertEqual(P.attempt_path(p,"minute","2026-10","BJ920088"),
                          p/"exact_gap_minute_download_attempts"/"2026-10-BJ920088.json")
+
+    def test_reviewed_cache_only_conflict_is_not_reselected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work=Path(tmp)
+            folder=work/"exact-source-pilot-test"
+            folder.mkdir()
+            key=("2026-11","SH605336")
+            jobs={key:{date(2026,11,25)}}
+            report={"day_sha256":{"2026-11":"day"},"minute_sha256":{"2026-11":"minute"}}
+            record={"month":key[0],"symbol":key[1],"target_days":1,
+                    "formal_day_sha256":"day","formal_minute_sha256":"minute",
+                    "records":[{"day":"2026-11-25","classification":"UNRESOLVED:open mismatch"}]}
+            doc={"summary":{"format":"exact_gap_source_pilot_v1","formal_market_files_written":False},
+                 "minute":[record]}
+            p=folder/"receipt.json"
+            def save():
+                p.write_text(json.dumps(doc),encoding="utf-8")
+            save()
+            self.assertEqual(P.reviewed_minute_jobs(work,jobs,report),{key})
+            record["formal_minute_sha256"]="stale"
+            save()
+            self.assertEqual(P.reviewed_minute_jobs(work,jobs,report),set())
+            record["formal_minute_sha256"]="minute"
+            record["records"]=[]
+            save()
+            self.assertEqual(P.reviewed_minute_jobs(work,jobs,report),set())
+
+    def test_verified_candidate_receipt_requires_matching_file_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work=Path(tmp)
+            folder=work/"exact-source-pilot-test"
+            folder.mkdir()
+            key=("2026-11","BJ920000")
+            jobs={key:{date(2026,11,25)}}
+            report={"day_sha256":{"2026-11":"day"},"minute_sha256":{"2026-11":"minute"}}
+            content=b"synthetic candidate digest test"
+            doc={"summary":{"format":"exact_gap_source_pilot_v1","formal_market_files_written":False,
+                            "1min_private_candidate_sha256":hashlib.sha256(content).hexdigest()},
+                 "minute":[{"month":key[0],"symbol":key[1],"target_days":1,
+                            "formal_day_sha256":"day","formal_minute_sha256":"minute",
+                            "records":[{"day":"2026-11-25","classification":"VERIFIED_PRIVATE_241"}]}]}
+            (folder/"receipt.json").write_text(json.dumps(doc),encoding="utf-8")
+            candidate=folder/"1min-candidates.parquet"
+            self.assertEqual(P.reviewed_minute_jobs(work,jobs,report),set())
+            candidate.write_bytes(content)
+            self.assertEqual(P.reviewed_minute_jobs(work,jobs,report),{key})
+            candidate.write_bytes(b"tampered")
+            self.assertEqual(P.reviewed_minute_jobs(work,jobs,report),set())
 
 if __name__=="__main__":
     unittest.main()

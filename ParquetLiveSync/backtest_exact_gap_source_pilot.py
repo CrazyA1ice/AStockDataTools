@@ -101,7 +101,11 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
         dkeys=[k for k in dkeys if k not in da]
         mkeys=[k for k in mkeys if k not in ma]
     chosen_d=dkeys[:day_limit]
-    chosen_m=mkeys[:minute_limit]
+    # Include both unresolved markets in a small pilot when available.
+    shsz=[k for k in mkeys if not k[1].startswith("BJ")]
+    bj=[k for k in mkeys if k[1].startswith("BJ")]
+    chosen_m=(shsz[:1]+bj[:minute_limit-1]) if minute_limit>=2 and shsz and bj else mkeys[:minute_limit]
+    chosen_m+= [k for k in mkeys if k not in chosen_m][:minute_limit-len(chosen_m)]
     # A minute job is a symbol-month; a daily job a symbol-year.
     summary={"format":"exact_gap_source_pilot_v1",
              "day_keys":sum(map(len,dj.values())),"minute_keys":sum(map(len,mj.values())),
@@ -144,7 +148,7 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
             gaps=dj[(year,s)]
             require(gaps<=calendar and not gaps.intersection(original[s]),"STALE_OR_OFF_CALENDAR_GAP")
             rec={"year":y,"symbol":s,"target_days":len(gaps),"formal_control_days":len(original[s]),
-                 "download_attempted":False}
+                 "download_attempted":False,"formal_day_sha256":digest}
             def read():
                 return H.qmt_rows(H.Q.read_qmt(xtdata,[code(s)],"1d",start,end).get(code(s)),start,end)
             try:
@@ -173,7 +177,8 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
                             found[(s,d)]=H.candidate(s,d,raw[d],gate)
                         else:status="TRADED_DAY_OUTSIDE_CALIBRATION_ANCHORS"
                     classifications.append({"day":str(d),"classification":status})
-                approved,reasons,_=H.rollup_gate(base,y,original,found)
+                approved,reasons,rollup_hashes=H.rollup_gate(base,y,original,found)
+                rec["rollup_source_sha256"]=rollup_hashes
                 for row in classifications:
                     key=(s,date.fromisoformat(row["day"]))
                     if key in found:
@@ -201,7 +206,8 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
         require(not any(existing.values()),"TARGET_MINUTE_KEY_ALREADY_PRESENT")
         for m,s in (k for k in chosen_m if k[0]==month):
             gaps=sorted(mj[(m,s)])
-            rec={"month":m,"symbol":s,"target_days":len(gaps),"download_attempted":False}
+            rec={"month":m,"symbol":s,"target_days":len(gaps),"download_attempted":False,
+                 "formal_day_sha256":day_hash,"formal_minute_sha256":digest}
             before={};errors={}
             def get(d):
                 try:

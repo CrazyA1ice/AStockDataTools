@@ -1,5 +1,6 @@
 """Real temporary-file tests for resumable SHA-guarded swaps."""
 import sys
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -25,6 +26,38 @@ class ApplyTests(unittest.TestCase):
             staged.write_bytes(("new"+k).encode())
             self.targets[k]=target
             self.entries[k]={"backup":str(backup),"old":A.sha(backup),"new":A.sha(staged)}
+
+    def test_explicit_journal_binding(self):
+        work=self.root
+        folder=work/"exact-append-transaction-test"
+        patch=work/"exact-five-period-patch-test"
+        folder.mkdir();patch.mkdir()
+        periods=A.T.PERIOD_COUNTS
+        receipt={"format":"backtest_exact_five_period_patch_v1","append_only_ready":True,
+                 "formal_market_files_written":False,"stockdays":1,
+                 "months":[{"month":"2026-11","stockdays":1,
+                            "keys":[["2026-11-25","BJ920000"]],
+                            "append_only_ready":True,"existing_derived_conflicts":{},
+                            "patches":{p:{"rows":n} for p,n in periods.items()},
+                            "formal_sha256":{p:"old" for p in periods},"day_sha256":"day"}]}
+        (patch/"receipt.json").write_text(json.dumps(receipt),encoding="utf-8")
+        doc={"format":A.T.FORMAT,"month":"2026-11","status":"PREPARED_NOT_APPLIED",
+             "formal_market_files_written":False,"stockdays":1,"day_sha256":"day",
+             "patch_receipt_sha256":A.sha(patch/"receipt.json"),"run_dir":str(folder),
+             "entries":{p:{"old":"old"} for p in periods},
+             "counts":{p:{"added":n,"old_rows":100,"total_rows":100+n} for p,n in periods.items()}}
+        journal=folder/"journal.json"
+        journal.write_text(json.dumps(doc),encoding="utf-8")
+        digest=A.sha(journal)
+        result=A.binding(work,folder,patch,digest)
+        self.assertEqual(result[-1],1)
+        self.assertEqual(result[2],{("2026-11-25","BJ920000")})
+        with self.assertRaisesRegex(ValueError,"OWNER_JOURNAL_SHA"):
+            A.binding(work,folder,patch,"0"*64)
+        doc["entries"]["1min"]["old"]="unrelated"
+        journal.write_text(json.dumps(doc),encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,"PATCH_BASE_SHA"):
+            A.binding(work,folder,patch,A.sha(journal))
 
     def test_swap_and_idempotent_resume(self):
         for _ in range(2):

@@ -104,11 +104,26 @@ def reviewed_minute_jobs(work,jobs,report):
             if key not in jobs or r.get("error"):
                 continue
             month=key[0]
-            if (r.get("formal_day_sha256")!=report["day_sha256"].get(month)
-                or r.get("formal_minute_sha256")!=report["minute_sha256"].get(month)):
+            if r.get("formal_day_sha256")!=report["day_sha256"].get(month):
                 continue
             records=r.get("records",[])
-            if len(records)!=len(jobs[key]) or r.get("target_days")!=len(records):
+            if r.get("target_days")!=len(records):
+                continue
+            if r.get("formal_minute_sha256")!=report["minute_sha256"].get(month):
+                # An explicit append-only rebase retains prior unresolved
+                # review evidence, but only removes verified committed keys.
+                proof=report.get("exact_append_rebase",{})
+                if not (proof.get("month")==month
+                        and proof.get("old_minute_sha256")==r.get("formal_minute_sha256")
+                        and proof.get("new_minute_sha256")==report["minute_sha256"].get(month)
+                        and proof.get("day_sha256")==r.get("formal_day_sha256")):
+                    continue
+                committed={tuple(k) for k in proof.get("committed_keys",[])}
+                removed=[x for x in records if (x.get("day"),key[1]) in committed]
+                if any(x.get("classification")!="VERIFIED_PRIVATE_241" for x in removed):
+                    continue
+                records=[x for x in records if (x.get("day"),key[1]) not in committed]
+            if len(records)!=len(jobs[key]):
                 continue
             if {x.get("day") for x in records}!={str(d) for d in jobs[key]}:
                 continue

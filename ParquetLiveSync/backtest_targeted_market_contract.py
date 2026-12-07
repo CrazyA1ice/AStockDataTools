@@ -50,9 +50,23 @@ def minute_groups(path,keys):
     """Project only known symbols and retain only exact requested keys."""
     symbols={s for d,s in keys};groups=defaultdict(list)
     if not symbols:return groups
-    for r in H.selected_rows(path,symbols):
-        k=key(r)
-        if k in keys: groups[k].append(r)
+    # These are post-migration physical monthly files with known supported
+    # symbol styles, unlike unverified purchased annual history.
+    dataset=ds.dataset(str(path),format="parquet")
+    L.validate_schema(dataset.schema)
+    aliases=H.aliases(symbols)
+    aliases=sorted(set(aliases)|{x.lower() for x in aliases})
+    lo=date.fromisoformat(min(d for d,s in keys))
+    hi=date.fromisoformat(max(d for d,s in keys))
+    from datetime import timedelta
+    begin=int(datetime(lo.year,lo.month,lo.day,tzinfo=L.UTC8).timestamp()*1000)
+    finish=hi+timedelta(days=1)
+    end=int(datetime(finish.year,finish.month,finish.day,tzinfo=L.UTC8).timestamp()*1000)
+    predicate=ds.field("symbol").isin(aliases)&(ds.field("ts")>=begin)&(ds.field("ts")<end)
+    for batch in dataset.scanner(columns=list(L.COLS),filter=predicate,batch_size=65536).to_batches():
+        for r in batch.to_pylist():
+            k=key(r)
+            if k in keys: groups[k].append(r)
     return groups
 
 def grid_type(rows):
@@ -77,6 +91,9 @@ def formal_class(rows,ref):
         U.verify_materialized_ohlc(rows,ref)
         return "FULL_241_DAY_MATCH"
     except ValueError as exc:
+        if str(exc) not in ("Independent official DAY materialized OHLC discrepancy: open",
+                           "QMT materialized minute extrema exceed official DAY envelope"):
+            return "FULL_241_DAY_CONFLICT:"+str(exc)
         try:
             d=E.exception_detail(rows,ref,str(exc))
             if d["classification"]=="ZERO_TURNOVER_QUOTE_ONLY":

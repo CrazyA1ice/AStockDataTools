@@ -167,11 +167,9 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
     # retain wholly missing jobs in the plan, not as certified nontrading.
     eligible=[k for k in dkeys if len(dr[k[0]]["calendar"])-len(dj[k])>=5]
     chosen_d=(eligible+[k for k in dkeys if k not in eligible])[:day_limit]
-    # Include both unresolved markets in a small pilot when available.
-    shsz=[k for k in mkeys if not k[1].startswith("BJ")]
-    bj=[k for k in mkeys if k[1].startswith("BJ")]
-    chosen_m=(shsz[:1]+bj[:minute_limit-1]) if minute_limit>=2 and shsz and bj else mkeys[:minute_limit]
-    chosen_m+= [k for k in mkeys if k not in chosen_m][:minute_limit-len(chosen_m)]
+    # The initial mixed-market pilot passed. Exhaust remaining SH/SZ
+    # exceptions first, then use the available slots for BJ history.
+    chosen_m=mkeys[:minute_limit]
     # A minute job is a symbol-month; a daily job a symbol-year.
     summary={"format":"exact_gap_source_pilot_v1",
              "day_keys":sum(map(len,dj.values())),"minute_keys":sum(map(len,mj.values())),

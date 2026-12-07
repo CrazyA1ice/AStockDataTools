@@ -130,7 +130,7 @@ def qmt_rows(frame,start,end):
     if frame is None or not hasattr(frame,"iterrows"): return {}
     out={}
     for idx,r in frame.iterrows():
-        t=day_stamp(r["time"] if "time" in frame.columns else idx);d=t.date()
+        d=Q.parse_daily_date(r["time"] if "time" in frame.columns else idx)
         require(start<=d<=end and d not in out,"QMT_DAY_WINDOW_OR_DUPLICATE")
         vals={f:float(r[f]) for f in FIELDS}
         # Zero-turnover rows are evidence only, never candidates.
@@ -189,14 +189,15 @@ def rollup_gate(base,year,original,candidates):
     Boundary ISO weeks are held for explicit cross-year evidence.
     """
     syms={s for s,d in candidates}
-    if not syms:return set(),{}
+    if not syms:return set(),{},{}
     daily={(s,d):r for s in syms for d,r in original[s].items() if d.year==year}
     current={**daily,**candidates};confirmed=set(candidates)
-    evidence={}
+    evidence={};source_hashes={}
     for period in ("week","month"):
         p=annual(base,period,year);digest=L.hash_file(p)
         bars=list(selected_rows(p,syms))
         require(L.hash_file(p)==digest,"ROLLUP_SOURCE_CHANGED")
+        source_hashes[str(p)]=digest
         matches=defaultdict(list)
         for r in bars:
             s=L.normal_symbol(r["symbol"]);d=L.market_ts_day(r["ts"])
@@ -227,13 +228,13 @@ def rollup_gate(base,year,original,candidates):
         if not drop: break
         for k in drop: evidence.setdefault(k,[]).append("RELATED_BUCKET_NOT_RECONCILED")
         confirmed-=drop
-    return confirmed,evidence
+    return confirmed,evidence,source_hashes
 
 def apply_year(base,year,items,old_sha,work):
     """Append exact missing stockdays, preserve every old row, atomic per year.
     Immutable pre/post hashes and backup make interrupted replay distinguishable.
     """
-    p=annual(base,"day",year);folder=work/"annual_repairs"/str(year)
+    p=annual(base,"day",year);folder=work/"annual_repairs"/str(year)/old_sha
     folder.mkdir(parents=True,exist_ok=True);journal=folder/"journal.json"
     keys={(L.normal_symbol(r["symbol"]),L.market_ts_day(r["ts"])) for r in items}
     require(len(keys)==len(items),"CANDIDATE_DUPLICATE")
@@ -284,7 +285,8 @@ def run(root,work,*,download_budget=0,apply=False,emit=print):
     base=L.storage_root(root);work=Path(work)
     require(work.name=="backtest_targeted_repair" and not work.is_symlink(),"PRIVATE_WORK_SCOPE")
     work.mkdir(parents=True,exist_ok=True)
-    all_results=[];contracts=[];remaining=download_budget
+    all_results=[];remaining=download_budget
+    attempts_dir=work/"download_attempts";attempts_dir.mkdir(exist_ok=True)
     for first,last,per,prior_sessions,prior_missing in SCOPES:
         selected,rows,sessions,hashes=inventory(base,first,last,per,emit)
         observed_missing=sum(len(ds-set(rows[s])) for ds in sessions.values() for s in selected)
@@ -293,11 +295,19 @@ def run(root,work,*,download_budget=0,apply=False,emit=print):
              "missing":observed_missing,"original_missing":prior_missing,
              "aggregate_matches_original":observed_missing==prior_missing and sum(map(len,sessions.values()))==prior_sessions}))
         # Explicit historical exchange calendar independent of Parquet date presence.
-        calendar={}
+        calendar={};calendar_unverified={}
         for year in range(first,last+1):
             start,end=date(year,1,1),date(year,12,31)
-            calendar[year]=set(Q.read_calendar_before_download(xtdata,start,end))
-            require(sessions[year]<=calendar[year],"SOURCE_DATE_NOT_IN_QMT_CALENDAR:"+str(year))
+            try:
+                actual=set(Q.read_calendar_before_download(xtdata,start,end))
+                require(sessions[year]<=actual,"SOURCE_DATE_NOT_IN_QMT_CALENDAR:"+str(year))
+                calendar[year]=actual
+            except Exception as exc:
+                # Preserve original exact missing sample even if QMT calendar
+                # service lacks a historical year. No apply for that year.
+                calendar[year]=set(sessions[year])
+                calendar_unverified[year]=str(exc)[:180]
+                emit("BACKTEST_CALENDAR_UNVERIFIED="+json.dumps({"year":year,"reason":calendar_unverified[year]}))
         meta={}
         for s in selected:
             try:
@@ -318,12 +328,18 @@ def run(root,work,*,download_budget=0,apply=False,emit=print):
                     try: found[s]=qmt_rows(frames.get(code),start,end)
                     except Exception as exc: found[s]={};errors[s]=str(exc)[:180]
                 # Download only bounded still-empty within-observed-span keys.
-                need=[s for s in group if any(d not in found[s] and
-                    min(rows[s])<=d<=max(rows[s]) for d in gaps[s])]
+                need=[s for s in group if not (attempts_dir/f"{year}-{s}.json").exists() and
+                    any(d not in found[s] and min(rows[s])<=d<=max(rows[s]) for d in gaps[s])]
+                if year in calendar_unverified: need=[]
                 if need and remaining>0:
                     sub=need[:remaining];remaining-=len(sub)
                     dl=[s[2:]+"."+s[:2] for s in sub]
                     try:
+                        for sym in sub:
+                            attempt=attempts_dir/f"{year}-{sym}.json"
+                            with attempt.open("x",encoding="utf-8") as out:
+                                json.dump({"year":year,"symbol":sym,"period":"1d","start":str(start),"end":str(end)},out)
+                                out.flush();os.fsync(out.fileno())
                         xtdata.download_history_data2(dl,period="1d",start_time=start.strftime("%Y%m%d"),
                             end_time=end.strftime("%Y%m%d"),callback=None,incrementally=False)
                         fresh=Q.read_qmt(xtdata,dl,"1d",start,end)
@@ -340,23 +356,27 @@ def run(root,work,*,download_budget=0,apply=False,emit=print):
                         "original_pr_calendar":d in sessions[year],"classification":status,
                         "source_error":errors.get(s),"calibration":gate if status.startswith("TRADED") else None}
                     if status=="TRADED_DAY_CANDIDATE":
-                        candidates[k]=candidate(s,d,raw[d],gate)
+                        if year in calendar_unverified:
+                            records[k]["classification"]="TRADED_DAY_CALENDAR_UNVERIFIED"
+                        else:
+                            candidates[k]=candidate(s,d,raw[d],gate)
             # Exact independently supported candidates; existing weekly/monthly
             # data must reconcile or the candidate is retained privately.
-            ok,reasons=rollup_gate(base,year,rows,candidates)
+            ok,reasons,rollup_hashes=rollup_gate(base,year,rows,candidates)
             for k in candidates:
                 records[k]["classification"]="CONFIRMED_MISSING_DAY_ROLLUP_MATCH" if k in ok else "TRADED_DAY_ROLLUP_UNRESOLVED"
                 records[k]["rollup_reasons"]=reasons.get(k,[])
             folder=work/f"sample-{first}-{last}";folder.mkdir(exist_ok=True)
             S._save(folder/f"{year}-gaps.json",{"format":FORMAT,"year":year,
                 "source_day_sha256":hashes[year],"records":list(records.values()),
-                "calendar":[str(d) for d in sorted(calendar[year])],"sample_symbols":list(selected)})
+                "calendar":[str(d) for d in sorted(calendar[year])],"calendar_qmt_verified":year not in calendar_unverified,"sample_symbols":list(selected)})
             if candidates:
                 pq.write_table(pa.Table.from_pylist(list(candidates.values()),schema=S.SCHEMA),
                                folder/f"{year}-candidates.parquet",compression="zstd")
             written=0
             if apply and ok:
                 with LIVE.exclusive_writer():
+                    require(all(L.hash_file(Path(p))==h for p,h in rollup_hashes.items()),"ROLLUP_EVIDENCE_CHANGED_BEFORE_APPLY")
                     written=apply_year(base,year,[candidates[k] for k in sorted(ok)],hashes[year],work)
                 for k in ok: records[k]["classification"]="REPAIRED_REAL_TRADED_DAY"
                 S._save(folder/f"{year}-gaps.json",{"format":FORMAT,"year":year,
@@ -364,7 +384,7 @@ def run(root,work,*,download_budget=0,apply=False,emit=print):
                     "records":list(records.values()),"calendar":[str(d) for d in sorted(calendar[year])],"sample_symbols":list(selected)})
             counts=Counter(r["classification"] for r in records.values())
             item={"year":year,"sample":len(selected),"original_calendar_missing":sum(len(sessions[year]-set(rows[s])) for s in selected),
-                  "independent_calendar_missing":len(records),"classes":dict(counts),"formal_day_rows_added":written}
+                  "calendar_qmt_verified":year not in calendar_unverified,"calendar_matrix_missing":len(records),"classes":dict(counts),"formal_day_rows_added":written}
             all_results.append(item);emit("BACKTEST_DAY_REPAIR_YEAR="+json.dumps(item,sort_keys=True))
     result={"format":FORMAT,"status":"TARGETED_DAY_REPAIR_FINISHED","years":all_results,
             "rows_added":sum(r["formal_day_rows_added"] for r in all_results),

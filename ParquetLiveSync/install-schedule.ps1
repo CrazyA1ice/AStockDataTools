@@ -116,8 +116,8 @@ $trigger=New-ScheduledTaskTrigger -Daily -At $at
 $settings=New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal=New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
-$description='One daily 20:05 China-time market-finance-sectors-adjustments update, with completion/failure desktop notification and durable receipt'
+$description='One daily 20:05 China-time market-finance-sectors-adjustments update, with durable local logs and JSON receipts; desktop notifications disabled'
 Register-ScheduledTask -TaskName $task -Action $taskExecAction -Trigger $trigger -Settings $settings -Principal $principal -Description $description -Force | Out-Null
 Write-Host ('MARKET_2005_INSTALLED task='+$task+' china_start=20:05 pc_local_start='+$at+' triggers=1 runtime_limit=NONE user='+$identity)
-Write-Host 'MARKET_SCHEDULE_MODE=ONE_DAILY_2005_ALL_FOUR_SECTIONS; TASK_NOTIFICATIONS=WINDOWS_DESKTOP; CONSOLE=VISIBLE_WHEN_LOGGED_IN'
+Write-Host 'MARKET_SCHEDULE_MODE=ONE_DAILY_2005_ALL_FOUR_SECTIONS; TASK_NOTIFICATIONS=DISABLED; REPORTS=LOCAL_LOG_JSON; CONSOLE=VISIBLE_WHEN_LOGGED_IN'
 Write-Host 'MARKET_QMT_REQUIREMENT=Logged-in Windows user and connected QMT; machine awake for execution'

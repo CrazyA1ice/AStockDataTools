@@ -467,6 +467,24 @@ def _bj_daily_candidates(xtdata, day, reference, calibration, bj_gate,
     return ready,bad
 
 
+def verify_daily_symbol_partition(reference, accepted_symbols, quarantined, rows):
+    """Exact TDX DAY universe partition, not an inferred exchange-wide list.
+    A stock may be explicitly quarantined, never silently dropped or duplicated.
+    """
+    expected=set(reference)
+    accepted=list(accepted_symbols)
+    admitted=set(accepted)
+    if (not isinstance(quarantined,dict) or len(admitted)!=len(accepted)
+            or admitted & set(quarantined)
+            or admitted | set(quarantined)!=expected
+            or rows!=241*len(admitted)):
+        raise ValueError("DAILY_EXPECTED_ACCEPTED_QUARANTINED_KEY_PARTITION_MISMATCH")
+    return {"expected":len(expected),"accepted":len(admitted),
+            "quarantine":len(quarantined),
+            "accepted_symbol_sha256":P.sha_bytes(P.canonical(sorted(admitted))),
+            "expected_symbol_sha256":P.sha_bytes(P.canonical(sorted(expected)))}
+
+
 def stage_day(root, day, reference, calib, sources_config, *,
               reader=None, progress=print,
               workspace=S.STATE_DIR):
@@ -496,6 +514,16 @@ def stage_day(root, day, reference, calib, sources_config, *,
                          or meta.get("bj_daily_unit_evidence")!=BJ_DAILY_UNIT_EVIDENCE
                          or meta.get("bj_daily_gate")!=BJ_DAILY_GATE))):
             raise ValueError("Saved daily candidate SHA changed")
+        import pyarrow.compute as pc
+        counts=pc.value_counts(pq.read_table(output,columns=["symbol"])["symbol"]).to_pylist()
+        if any(item["counts"]!=241 for item in counts):
+            raise ValueError("SAVED_DAILY_SYMBOL_ROW_COUNT_MISMATCH")
+        partition=verify_daily_symbol_partition(reference,[item["values"] for item in counts],
+                                                meta["quarantined"],meta["rows"])
+        if (meta.get("stock_days_accepted")!=partition["accepted"]
+                or meta.get("exact_symbol_partition",partition)!=partition):
+            raise ValueError("SAVED_DAILY_SYMBOL_PARTITION_RECEIPT_MISMATCH")
+        progress("MARKET_DAILY_SYMBOL_PARTITION="+json.dumps(partition,sort_keys=True))
         return output, meta
     scratch = folder / (day.isoformat() + ".parquet.part")
     if scratch.exists() or scratch.is_symlink():
@@ -521,6 +549,7 @@ def stage_day(root, day, reference, calib, sources_config, *,
     bj_ready,bad=_bj_daily_candidates(xtdata,day,reference,calib,bj_gate,
         sources_config.get("max_failure_fraction",.02),day_advisories,progress) if bj_gate else ({},{})
     valid = 0
+    accepted_symbols=[]
     selected_samples = {}
     quote_advisory_stock_days = 0
     quote_advisory_buckets = Counter()
@@ -555,6 +584,7 @@ def stage_day(root, day, reference, calib, sources_config, *,
                                 {"symbol": symbol, "buckets": advisory})
                     writer.write_table(ready, row_group_size=241)
                     valid += 1
+                    accepted_symbols.append(symbol)
                     if symbol in sample:
                         selected_samples[symbol] = ready.to_pylist()
                 except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
@@ -573,6 +603,8 @@ def stage_day(root, day, reference, calib, sources_config, *,
                 (1. - sources_config.get("max_failure_fraction", .02))):
             raise ValueError("Too many missing/incompatible QMT stocks: " +
                              str(len(bad)) + "/" + str(len(codes)))
+        partition=verify_daily_symbol_partition(reference,accepted_symbols,bad,valid*241)
+        progress("MARKET_DAILY_SYMBOL_PARTITION="+json.dumps(partition,sort_keys=True))
         check = X.sample_check(day, selected_samples,
                                sources_config["minute_cross_checks"], progress=progress)
         # Tencent m1 has documented exchange-specific per-minute
@@ -611,6 +643,7 @@ def stage_day(root, day, reference, calib, sources_config, *,
                "minute_grid_contract": S.PAID_241_CONTRACT,
                "sha256": L.hash_file(output), "rows": valid * 241,
                "stock_days_accepted": valid, "expected_stock_days": len(codes),
+               "exact_symbol_partition":partition,
                "quarantined": bad, "source_family": "QMT_AND_TDX_OFFICIAL_DAY",
                "quote_only_bucket_advisories": {
                    "stock_days": quote_advisory_stock_days,

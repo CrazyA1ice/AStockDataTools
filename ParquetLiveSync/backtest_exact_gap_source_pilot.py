@@ -100,7 +100,11 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
     if download_budget:
         dkeys=[k for k in dkeys if k not in da]
         mkeys=[k for k in mkeys if k not in ma]
-    chosen_d=dkeys[:day_limit]
+    # A wholly missing stock-year has no same-year calibration controls.
+    # Prefer at least five observed dates for the first traded-source pilot;
+    # retain wholly missing jobs in the plan, not as certified nontrading.
+    eligible=[k for k in dkeys if len(dr[k[0]]["calendar"])-len(dj[k])>=5]
+    chosen_d=(eligible+[k for k in dkeys if k not in eligible])[:day_limit]
     # Include both unresolved markets in a small pilot when available.
     shsz=[k for k in mkeys if not k[1].startswith("BJ")]
     bj=[k for k in mkeys if k[1].startswith("BJ")]
@@ -271,7 +275,16 @@ def main():
     a=p.parse_args()
     require(0<=a.day_jobs<=10 and 0<=a.minute_jobs<=10 and 0<=a.download_budget<=10,"BOUNDED_PILOT")
     require(not a.download_budget or a.probe,"DOWNLOAD_REQUIRES_PROBE")
-    run(a.root,a.work,day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe)
+    kwargs=dict(day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe)
+    require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")
+    if a.probe:
+        import live_sync as LIVE
+        # Detached code worktrees must share the real production writer lock.
+        LIVE.WORK=a.work.resolve().parent
+        with LIVE.exclusive_writer():
+            run(a.root,a.work,**kwargs)
+    else:
+        run(a.root,a.work,**kwargs)
 
 if __name__=="__main__":
     main()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Commit ONLY the owner-accepted 541-stockday November transaction.
+"""Commit an explicitly SHA-pinned, prepared November append transaction.
 
 Caller must disable the single Windows task and stop external readers.
 No QMT calls, no new candidate construction. SHA-bound per-file atomic
@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -88,7 +89,37 @@ def swap(targets,folder,entries,guard,emit=print):
     P.require(all(sha(targets[k])==e["new"] for k,e in entries.items()),"FINAL_SHA")
     return states
 
-def run(root,work,folder,*,apply=False):
+def binding(work,folder,patch_dir=None,journal_sha=None):
+    """Explicit owner journal digest, or the historical first-batch pin."""
+    if patch_dir is None and journal_sha is None:
+        patch_dir=work/PATCH_FOLDER
+        journal_sha=JOURNAL_SHA
+        P.require(folder.name==TRANSACTION_FOLDER,"FIRST_TRANSACTION_SCOPE")
+    P.require(patch_dir is not None and isinstance(journal_sha,str)
+              and re.fullmatch(r"[0-9a-f]{64}",journal_sha),"EXPLICIT_JOURNAL_PIN_REQUIRED")
+    for path,prefix in ((folder,"exact-append-transaction-"),(patch_dir,"exact-five-period-patch-")):
+        P.require(path.resolve().parent==work.resolve() and path.name.startswith(prefix)
+                  and not path.is_symlink(),"TRANSACTION_OR_PATCH_SCOPE")
+    jp=folder/"journal.json"
+    P.require(sha(jp)==journal_sha,"OWNER_JOURNAL_SHA")
+    doc=P.load(jp)
+    pp=patch_dir/"receipt.json"
+    patch_sha=sha(pp)
+    P.require(doc.get("patch_receipt_sha256")==patch_sha,"PATCH_RECEIPT_CHANGED")
+    m,keys=T.validate_scope(P.load(pp))
+    stockdays=len(keys);day_sha=doc.get("day_sha256")
+    P.require(doc.get("format")==T.FORMAT and doc.get("month")==T.MONTH
+              and doc.get("status")=="PREPARED_NOT_APPLIED"
+              and doc.get("formal_market_files_written") is False
+              and doc.get("stockdays")==stockdays and day_sha==m["day_sha256"],"OWNER_JOURNAL_SCOPE")
+    P.require(Path(doc["run_dir"]).resolve()==folder.resolve(),"JOURNAL_RUN_DIR")
+    P.require(all(doc["entries"][p]["old"]==m["formal_sha256"][p] for p in T.PERIOD_COUNTS),"PATCH_BASE_SHA")
+    for p,n in T.PERIOD_COUNTS.items():
+        c=doc["counts"][p]
+        P.require(c["added"]==n*stockdays and c["total_rows"]==c["old_rows"]+c["added"],"JOURNAL_COUNTS:"+p)
+    return doc,m,keys,journal_sha,patch_sha,day_sha,stockdays
+
+def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     import local_layout as L
     import market_month_storage as S
     import market_derived_cycles as D
@@ -96,22 +127,8 @@ def run(root,work,folder,*,apply=False):
     import backtest_targeted_market_contract as M
     base=L.storage_root(root)
     workspace=work.parent/"market_update"
-    P.require(folder.resolve().parent==work.resolve() and folder.name==TRANSACTION_FOLDER
-              and not folder.is_symlink(),"TRANSACTION_FOLDER_SCOPE")
-    jp=folder/"journal.json"
-    P.require(sha(jp)==JOURNAL_SHA,"OWNER_JOURNAL_SHA")
-    doc=P.load(jp)
-    P.require(doc["format"]==T.FORMAT and doc["root"]==str(base.resolve()) and doc["month"]==T.MONTH
-              and doc["status"]=="PREPARED_NOT_APPLIED" and doc["stockdays"]==STOCKDAYS
-              and doc["patch_receipt_sha256"]==PATCH_SHA and doc["day_sha256"]==DAY_SHA
-              and doc["formal_market_files_written"] is False,"OWNER_JOURNAL_SCOPE")
-    receipt=work/PATCH_FOLDER/"receipt.json"
-    P.require(sha(receipt)==PATCH_SHA,"PATCH_RECEIPT_CHANGED")
-    m,keys=T.validate_scope(P.load(receipt))
-    P.require(len(keys)==STOCKDAYS,"PATCH_STOCKDAYS")
-    for p,n in T.PERIOD_COUNTS.items():
-        c=doc["counts"][p]
-        P.require(c["added"]==n*STOCKDAYS and c["total_rows"]==c["old_rows"]+c["added"],"JOURNAL_COUNTS:"+p)
+    doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
+    P.require(doc["root"]==str(base.resolve()),"OWNER_JOURNAL_ROOT")
     targets={p:M.month_path(base,p,T.MONTH) for p in T.PERIOD_COUNTS}
     for p in D.PERIODS: targets["tx_"+p]=F.txpath(workspace,p,T.MONTH)
     targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
@@ -119,26 +136,26 @@ def run(root,work,folder,*,apply=False):
         if apply: task_disabled()
         P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
     guard()
-    P.require(sha(M.month_path(base,"day",T.MONTH))==DAY_SHA,"INDEPENDENT_DAY_CHANGED")
+    P.require(sha(M.month_path(base,"day",T.MONTH))==day_sha,"INDEPENDENT_DAY_CHANGED")
     states=preflight(targets,folder,doc["entries"])
     if not apply:
-        result={"status":"EXACT_APPEND_PREFLIGHT_PASS","states":states,"stockdays":STOCKDAYS,
+        result={"status":"EXACT_APPEND_PREFLIGHT_PASS","states":states,"stockdays":stockdays,
                 "formal_market_files_written":False}
         print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
         return result
     swap(targets,folder,doc["entries"],guard,lambda x:print(x,flush=True))
-    P.require(sha(M.month_path(base,"day",T.MONTH))==DAY_SHA,"INDEPENDENT_DAY_CHANGED")
+    P.require(sha(M.month_path(base,"day",T.MONTH))==day_sha,"INDEPENDENT_DAY_CHANGED")
     ledger=S.state_for(root,workspace=workspace)
     derived=D._ledger(root,workspace)
     entry=ledger["periods"]["1min"][T.MONTH]
     P.require(entry["sha256"]==doc["entries"]["1min"]["new"]
               and entry["rows"]==doc["counts"]["1min"]["total_rows"]
-              and "EXACT_GAP_APPEND:"+PATCH_SHA in entry["sources"],"FINAL_MINUTE_LEDGER")
+              and "EXACT_GAP_APPEND:"+patch_sha in entry["sources"],"FINAL_MINUTE_LEDGER")
     for p in D.PERIODS:
         e=derived["months"][p][T.MONTH]
         P.require(e["sha256"]==doc["entries"][p]["new"] and e["source_month_sha256"]==entry["sha256"],"FINAL_DERIVED_LEDGER:"+p)
     result={"format":T.FORMAT,"status":"EXACT_FIVE_PERIOD_APPEND_COMMITTED",
-            "journal_sha256":JOURNAL_SHA,"stockdays":STOCKDAYS,
+            "journal_sha256":journal_sha,"stockdays":stockdays,
             "added_rows":{p:c["added"] for p,c in doc["counts"].items()},
             "formal_market_files_written":True,"day_unchanged":True,"scheduler_remains_disabled":True,
             "qmt_download_calls":0}
@@ -150,12 +167,14 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("root","work","transaction-dir"):p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--apply",action="store_true")
+    p.add_argument("--patch-dir",type=Path)
+    p.add_argument("--journal-sha256")
     a=p.parse_args()
     P.require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work"
               and not a.work.is_symlink(),"WORK_SCOPE")
     import live_sync as LIVE
     LIVE.WORK=a.work.resolve().parent
     with LIVE.exclusive_writer():
-        run(a.root,a.work,a.transaction_dir,apply=a.apply)
+        run(a.root,a.work,a.transaction_dir,apply=a.apply,patch_dir=a.patch_dir,journal_sha=a.journal_sha256)
 
 if __name__=="__main__":main()

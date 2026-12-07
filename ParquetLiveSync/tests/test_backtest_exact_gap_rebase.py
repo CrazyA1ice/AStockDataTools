@@ -23,6 +23,32 @@ class RebaseTests(unittest.TestCase):
         self.assertEqual(out["report"]["bj_history_current_counts"],{"ABSENT":1,"FULL_241_DAY_MATCH":1})
         self.assertEqual(R.rebase(out,keys,"old","new","day"),out)
 
+    def test_second_append_chain_and_old_receipt_removals(self):
+        first={("2026-11-25","BJ920000")};second={("2026-11-26","BJ920000")}
+        out=R.rebase(self.doc(),first,"old","middle","day")
+        # Simulate the original on-disk v1 report produced by first release.
+        del out["report"]["exact_append_rebases"]
+        out=R.rebase(out,second,"middle","new","day",journal_sha="second-journal",
+                     patch_sha="second-patch",transaction_folder="tx2",patch_folder="patch2")
+        report=out["report"]
+        self.assertEqual(len(R.P.rebase_chain(report)),2)
+        self.assertEqual(R.P.rebase_removed_keys(report,"2026-11","old"),first|second)
+        self.assertEqual(R.P.rebase_removed_keys(report,"2026-11","middle"),second)
+        self.assertIsNone(R.P.rebase_removed_keys(report,"2026-11","unknown"))
+        self.assertEqual(report["bj_history_current_counts"],{"FULL_241_DAY_MATCH":2})
+        self.assertEqual(out,R.rebase(out,second,"middle","new","day",journal_sha="second-journal",
+                                      patch_sha="second-patch",transaction_folder="tx2",patch_folder="patch2"))
+
+    def test_discontinuous_and_duplicate_chain_refused(self):
+        out=R.rebase(self.doc(),{("2026-11-25","BJ920000")},"old","middle","day")
+        out=R.rebase(out,{("2026-11-26","BJ920000")},"middle","new","day",journal_sha="second")
+        chain=out["report"]["exact_append_rebases"]
+        chain[1]["old_minute_sha256"]="unrelated"
+        with self.assertRaisesRegex(ValueError,"REBASE_CHAIN_DISCONTINUITY"):R.P.rebase_chain(out["report"])
+        chain[1]["old_minute_sha256"]="middle"
+        chain[1]["committed_keys"]=chain[0]["committed_keys"]
+        with self.assertRaisesRegex(ValueError,"REBASE_CHAIN_KEYS"):R.P.rebase_chain(out["report"])
+
     def test_reject_unrelated_drift(self):
         with self.assertRaisesRegex(ValueError,"REBASE_SOURCE_DRIFT"):
             R.rebase(self.doc(),{("2026-11-25","BJ920000")},"other","new","day")

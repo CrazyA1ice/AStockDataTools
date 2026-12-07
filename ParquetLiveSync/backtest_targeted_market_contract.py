@@ -209,6 +209,36 @@ def adjustment_coverage(base):
             "latest_snapshot_asof":max(dates) if dates else None,
             "asof_not_event_date":True,"complete_history_or_pit_not_certified":True}
 
+def purchased_factor_coverage(base):
+    folder=base/"复权因子"
+    if not folder.is_dir() or folder.is_symlink():
+        return {"path":str(folder),"status":"NOT_PRESENT"}
+    files=sorted(folder.rglob("*.parquet"))
+    require(len(files)<=32,"PURCHASED_FACTOR_FOOTER_BUDGET")
+    rows=groups=0;mins=[];maxs=[];stats_groups=0;nulls=0;schema=[]
+    for p in files:
+        require(p.is_file() and not p.is_symlink() and not any(q.is_symlink() for q in p.parents if q.is_relative_to(folder)),
+                "PURCHASED_FACTOR_LINKED_PATH")
+        with pq.ParquetFile(p) as pf:
+            rows+=pf.metadata.num_rows;groups+=pf.metadata.num_row_groups
+            schema.append({"file":str(p.relative_to(folder)),"rows":pf.metadata.num_rows,
+                "fields":{field.name:str(field.type) for field in pf.schema_arrow}})
+            if "d" not in pf.schema_arrow.names:continue
+            index=pf.schema_arrow.get_field_index("d")
+            for i in range(pf.metadata.num_row_groups):
+                st=pf.metadata.row_group(i).column(index).statistics
+                if st is None:continue
+                if st.has_min_max and type(st.min) is date and type(st.max) is date:
+                    mins.append(st.min);maxs.append(st.max);stats_groups+=1
+                if st.has_null_count:nulls+=st.null_count
+    return {"path":str(folder),"files":len(files),"footer_rows":rows,"row_groups":groups,
+        "date_min_from_footer":str(min(mins)) if mins else None,
+        "date_max_from_footer":str(max(maxs)) if maxs else None,
+        "row_groups_with_date_minmax":stats_groups,
+        "reported_null_date_rows_lower_bound":nulls,"file_schema":schema,
+        "factor_direction_and_price_adjustment_certified":False,
+        "event_coverage_verified":False,"row_values_read":False}
+
 def run(root,work,out,*,cache_budget=5,emit=print):
     root,work,out=map(Path,(root,work,out));base=L.storage_root(root)
     require(out.parent==work and out.name=="backtest_targeted_repair","PRIVATE_REPORT_LOCATION")
@@ -311,6 +341,7 @@ def run(root,work,out,*,cache_budget=5,emit=print):
         "week_month":"closed periods only; last traded label per accepted 2026 rollup rule",
         "status":status,"legacy_240_exceptions":report["known_legacy"],
         "adjustments":adjustment_coverage(base),
+        "purchased_factor_source":purchased_factor_coverage(base),
         "lifecycle":{"source":"QMT current instrument OpenDate/ExpireDate candidates in targeted DAY workflow",
                      "complete_point_in_time_security_master_certified":False,
                      "historical_suspension_ST_limit_prices_code_change":"UNKNOWN_UNLESS_EXPLICIT_DATED_EVIDENCE",
@@ -326,7 +357,7 @@ def run(root,work,out,*,cache_budget=5,emit=print):
          "latest_minute_day_files_match_ledgers":status["latest_minute_day_files_match_ledgers"],
          "latest_derived_source_sha_aligned":status["latest_derived_source_sha_aligned"],
          "post_cutover_scheduled_receipt_observed":status["post_cutover_scheduled_receipt_observed"],
-         "adjustments":contract["adjustments"],"contract":str(out/"backtest-data-contract.json")},sort_keys=True))
+         "adjustments":contract["adjustments"],"purchased_factor_source":{k:v for k,v in contract["purchased_factor_source"].items() if k!="file_schema"},"contract":str(out/"backtest-data-contract.json")},sort_keys=True))
     return report
 
 def main():

@@ -30,6 +30,18 @@ class ExactGapPilotTests(unittest.TestCase):
               ("2025","SH600002"):{1,2},("2025","SH600003"):{1,2,3}}
         self.assertEqual(P.rank(jobs,{("2025","SH600003")}),
             [("2025","SH600002"),("2025","SH600001"),("2025","SH600003"),("2011","SH600000")])
+    def test_month_scoped_selection_does_not_spill_into_october(self):
+        octjob=("2026-10","BJ920088")
+        novjob=("2026-11","BJ920088")
+        reviewed=("2026-11","SH605336")
+        attempted=("2026-11","BJ920089")
+        jobs={octjob:{1,2},novjob:{1},reviewed:{1},attempted:{1,2}}
+        self.assertEqual(P.select_minute_jobs(jobs,{attempted},{reviewed},download_budget=30,month="2026-11"),[novjob])
+        self.assertEqual(P.select_minute_jobs(jobs,{attempted},{reviewed},download_budget=30,month="2026-10"),[octjob])
+        self.assertEqual(P.select_minute_jobs(jobs,{attempted,novjob},{reviewed},download_budget=30,month="2026-11"),[])
+        with self.assertRaisesRegex(ValueError,"MINUTE_MONTH_SCOPE"):
+            P.select_minute_jobs(jobs,set(),set(),download_budget=30,month="2026-12")
+
     def test_invalid_symbol_fails(self):
         with self.assertRaisesRegex(ValueError,"BAD_SYMBOL"):
             P.groups([dict(symbol="bad",day="2025-01-02",classification="UNKNOWN")],day=True)

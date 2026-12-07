@@ -80,16 +80,22 @@ def selected_rows(path,symbols,columns=L.COLS):
                    filter=ds.field("symbol").isin(sorted(names)),batch_size=65536).to_batches()
                     for row in batch.to_pylist())
 
-def inventory(base,first,last,per,emit):
-    p=annual(base,"day",first);d=ds.dataset(str(p),format="parquet")
-    discovery=defaultdict(set)
-    lo=int(datetime(first,1,1,tzinfo=L.UTC8).timestamp()*1000)
-    hi=int(datetime(first,3,1,tzinfo=L.UTC8).timestamp()*1000)
-    for batch in d.scanner(columns=["ts","symbol"],filter=(ds.field("ts")>=lo)&(ds.field("ts")<hi)).to_batches():
-        for r in batch.to_pylist():
-            sym=L.normal_symbol(r["symbol"])
-            if group(sym): discovery[L.market_ts_day(r["ts"])].add(sym)
-    selected=choose(discovery,per);wanted=set(selected)
+def inventory(base,first,last,per,emit,*,frozen=None):
+    if frozen is None:
+        p=annual(base,"day",first);d=ds.dataset(str(p),format="parquet")
+        discovery=defaultdict(set)
+        lo=int(datetime(first,1,1,tzinfo=L.UTC8).timestamp()*1000)
+        hi=int(datetime(first,3,1,tzinfo=L.UTC8).timestamp()*1000)
+        for batch in d.scanner(columns=["ts","symbol"],filter=(ds.field("ts")>=lo)&(ds.field("ts")<hi)).to_batches():
+            for r in batch.to_pylist():
+                sym=L.normal_symbol(r["symbol"])
+                if group(sym): discovery[L.market_ts_day(r["ts"])].add(sym)
+        selected=choose(discovery,per)
+    else:
+        selected=tuple(frozen)
+        require(len(selected)==2*per and len(set(selected))==2*per
+                and Counter(group(s) for s in selected)=={"SH":per,"SZ":per},"FROZEN_SAMPLE_INVALID")
+    wanted=set(selected)
     rows={s:{} for s in selected};sessions={};hashes={}
     for y in range(first,last+1):
         p=annual(base,"day",y);hashes[y]=L.hash_file(p)
@@ -257,7 +263,7 @@ def apply_year(base,year,items,old_sha,work):
                                    for r in sorted(items,key=lambda r:(r["symbol"],r["ts"]))],schema=schema)
         with pq.ParquetWriter(scratch,schema,compression="zstd") as w:
             for b in pf.iter_batches(batch_size=65536): w.write_batch(b)
-            w.write_table(extra)
+            w.write_table(extra,row_group_size=len(items))
     # Full old logical prefix readback, new suffix exact; no old value changed.
     with pq.ParquetFile(p) as src,pq.ParquetFile(scratch) as dst:
         require(dst.metadata.num_rows==old_n+len(items) and src.schema_arrow==dst.schema_arrow,"ANNUAL_STAGE_FOOTER")
@@ -280,20 +286,61 @@ def apply_year(base,year,items,old_sha,work):
     S._save(folder/"complete.json",{"format":FORMAT,"journal_sha256":L.hash_file(journal)})
     return len(items)
 
+def existing_h5_evidence():
+    """Reuse only the 2016 partition of the prior sealed 22,274 key snapshot.
+    22,273 of its keys are in 2026, outside the historical PR samples.
+    Never convert the private H5 candidate or treat it as certified units.
+    """
+    root=Path(__file__).resolve().parents[1]/"H5ParquetReconciler"/"work"/"unified_parquet"/"candidate_snapshots"
+    result={}
+    if not root.is_dir() or root.is_symlink():return result
+    for mf in sorted(root.glob("candidates_*/manifest.json")):
+        if mf.is_symlink() or mf.parent.is_symlink():continue
+        try:
+            doc=S._json(mf)
+            if (doc.get("source_version_sha256")!="e53e076f4eabf80a987d4e6e0bd7e4c239a8ea947f26a13cd455b66e39528b23"
+                    or doc.get("total_h5_only_candidate_rows")!=22274
+                    or doc.get("candidate_source_units_certified") is not False):continue
+            part=doc["partitions"]["2016"]
+            if part["relative_file"]!="year=2016/day.parquet" or part["rows"]!=1:continue
+            p=mf.parent/"year=2016"/"day.parquet"
+            if not p.is_file() or p.is_symlink() or L.hash_file(p)!=part["sha256"]:continue
+            rr=pq.read_table(p,columns=["ts","symbol"]).to_pylist()
+            if len(rr)!=1:continue
+            k=(L.normal_symbol(rr[0]["symbol"]),L.market_ts_day(rr[0]["ts"]))
+            result[k]={"source":"prior private H5 key candidate; units not certified",
+                       "partition_sha256":part["sha256"]}
+        except (ValueError,OSError,KeyError):continue
+    return result
+
 def run(root,work,*,download_budget=0,apply=False,emit=print):
     from xtquant import xtdata
     base=L.storage_root(root);work=Path(work)
     require(work.name=="backtest_targeted_repair" and not work.is_symlink(),"PRIVATE_WORK_SCOPE")
     work.mkdir(parents=True,exist_ok=True)
     all_results=[];remaining=download_budget
+    run_dir=work/("run-"+datetime.now(L.UTC8).strftime("%Y%m%d-%H%M%S-%f"))
+    run_dir.mkdir(exist_ok=False)
+    frozen_dir=work/"frozen_samples";frozen_dir.mkdir(exist_ok=True)
+    h5_candidates=existing_h5_evidence()
     attempts_dir=work/"download_attempts";attempts_dir.mkdir(exist_ok=True)
     for first,last,per,prior_sessions,prior_missing in SCOPES:
-        selected,rows,sessions,hashes=inventory(base,first,last,per,emit)
+        sample_path=frozen_dir/f"PR-{first}-{last}.json"
+        frozen=None
+        if sample_path.exists():
+            old_sample=S._json(sample_path)
+            require(old_sample.get("format")==FORMAT and old_sample.get("scope")==[first,last],"FROZEN_SAMPLE_IDENTITY")
+            frozen=old_sample["symbols"]
+        selected,rows,sessions,hashes=inventory(base,first,last,per,emit,frozen=frozen)
         observed_missing=sum(len(ds-set(rows[s])) for ds in sessions.values() for s in selected)
         emit("BACKTEST_SAMPLE_RECONCILIATION="+json.dumps({"scope":[first,last],"sample":len(selected),
              "observed_sessions":sum(map(len,sessions.values())),"original_sessions":prior_sessions,
              "missing":observed_missing,"original_missing":prior_missing,
              "aggregate_matches_original":observed_missing==prior_missing and sum(map(len,sessions.values()))==prior_sessions}))
+        if frozen is None:
+            S._save(sample_path,{"format":FORMAT,"scope":[first,last],"symbols":list(selected),
+                "initial_annual_source_sha256":{str(k):v for k,v in hashes.items()},
+                "reconstructed_aggregate_matches_pr":observed_missing==prior_missing and sum(map(len,sessions.values()))==prior_sessions})
         # Explicit historical exchange calendar independent of Parquet date presence.
         calendar={};calendar_unverified={}
         for year in range(first,last+1):
@@ -314,6 +361,21 @@ def run(root,work,*,download_budget=0,apply=False,emit=print):
                 detail=xtdata.get_instrument_detail(s[2:]+"."+s[:2])
                 meta[s]=detail if isinstance(detail,dict) else {}
             except Exception: meta[s]={}
+        sample_dir=run_dir/f"sample-{first}-{last}";sample_dir.mkdir(exist_ok=False)
+        life=[]
+        for sym in selected:
+            m=meta[sym]
+            dates=[str(d) for d in (life_date(m.get("OpenDate")),life_date(m.get("ExpireDate"))) if d is not None]
+            life.append({"symbol":sym,"provider_OpenDate":str(m.get("OpenDate","")),
+                "provider_ExpireDate":str(m.get("ExpireDate","")),
+                "provider_metadata_present":bool(m),"usable_dated_fields":len(dates),
+                "first_observed_sample_day":str(min(rows[sym])) if rows[sym] else None,
+                "last_observed_sample_day":str(max(rows[sym])) if rows[sym] else None,
+                "source":"QMT current metadata, not complete historical PIT identity"})
+        S._save(sample_dir/"lifecycle.json",{"records":life,"historical_lifecycle_certified":False})
+        S._save(sample_dir/"calendar.json",{"source":"QMT SH trading calendar; not purchased bar dates",
+            "unverified_years":{str(k):v for k,v in calendar_unverified.items()},
+            "years":{str(y):[str(d) for d in sorted(days)] for y,days in calendar.items()}})
         for year in range(first,last+1):
             start,end=date(year,1,1),date(year,12,31)
             gaps={s:calendar[year]-set(rows[s]) for s in selected}
@@ -353,20 +415,27 @@ def run(root,work,*,download_budget=0,apply=False,emit=print):
                 for d in sorted(gaps[s]):
                     status=classify(d,raw.get(d),gate,rows[s],meta[s])
                     k=(s,d);records[k]={"sample":f"{first}-{last}","symbol":s,"day":str(d),
+                        "prior_h5_private_candidate_evidence":h5_candidates.get(k),
                         "original_pr_calendar":d in sessions[year],"classification":status,
                         "source_error":errors.get(s),"calibration":gate if status.startswith("TRADED") else None}
                     if status=="TRADED_DAY_CANDIDATE":
                         if year in calendar_unverified:
                             records[k]["classification"]="TRADED_DAY_CALENDAR_UNVERIFIED"
+                        elif not gate["first_anchor"]<=str(d)<=gate["last_anchor"]:
+                            records[k]["classification"]="TRADED_DAY_OUTSIDE_CALIBRATION_ANCHORS"
                         else:
                             candidates[k]=candidate(s,d,raw[d],gate)
             # Exact independently supported candidates; existing weekly/monthly
             # data must reconcile or the candidate is retained privately.
-            ok,reasons,rollup_hashes=rollup_gate(base,year,rows,candidates)
+            try:
+                ok,reasons,rollup_hashes=rollup_gate(base,year,rows,candidates)
+            except (ValueError,OSError,KeyError) as exc:
+                ok=set();reasons={k:["ROLLUP_GATE_UNAVAILABLE:"+str(exc)[:160]] for k in candidates};rollup_hashes={}
+                emit("BACKTEST_ROLLUP_GATE_HELD="+json.dumps({"year":year,"reason":str(exc)[:200]}))
             for k in candidates:
                 records[k]["classification"]="CONFIRMED_MISSING_DAY_ROLLUP_MATCH" if k in ok else "TRADED_DAY_ROLLUP_UNRESOLVED"
                 records[k]["rollup_reasons"]=reasons.get(k,[])
-            folder=work/f"sample-{first}-{last}";folder.mkdir(exist_ok=True)
+            folder=sample_dir
             S._save(folder/f"{year}-gaps.json",{"format":FORMAT,"year":year,
                 "source_day_sha256":hashes[year],"records":list(records.values()),
                 "calendar":[str(d) for d in sorted(calendar[year])],"calendar_qmt_verified":year not in calendar_unverified,"sample_symbols":list(selected)})
@@ -384,12 +453,14 @@ def run(root,work,*,download_budget=0,apply=False,emit=print):
                     "records":list(records.values()),"calendar":[str(d) for d in sorted(calendar[year])],"sample_symbols":list(selected)})
             counts=Counter(r["classification"] for r in records.values())
             item={"year":year,"sample":len(selected),"original_calendar_missing":sum(len(sessions[year]-set(rows[s])) for s in selected),
-                  "calendar_qmt_verified":year not in calendar_unverified,"calendar_matrix_missing":len(records),"classes":dict(counts),"formal_day_rows_added":written}
+                  "calendar_qmt_verified":year not in calendar_unverified,"calendar_matrix_missing":len(records),"classes":dict(counts),"formal_day_rows_added":written,
+                  "exact_gap_report":str(folder/f"{year}-gaps.json")}
             all_results.append(item);emit("BACKTEST_DAY_REPAIR_YEAR="+json.dumps(item,sort_keys=True))
     result={"format":FORMAT,"status":"TARGETED_DAY_REPAIR_FINISHED","years":all_results,
             "rows_added":sum(r["formal_day_rows_added"] for r in all_results),
             "download_symbol_year_budget":download_budget,"download_symbol_year_attempts":download_budget-remaining,
             "historical_minutes_modified":False,"week_month_modified":False,"h5_modified":False,
+            "run_dir":str(run_dir),"existing_h5_private_candidate_keys":len(h5_candidates),
             "unknown_is_not_suspension":True,"vendor_adjustment_basis_certified":False}
     S._save(work/"last-day-repair.json",result)
     return result

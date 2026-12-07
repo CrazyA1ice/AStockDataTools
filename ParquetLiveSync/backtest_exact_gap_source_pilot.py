@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict, Counter
 from datetime import date, datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -75,6 +76,51 @@ def attempt_path(work,kind,bucket,s):
 def attempted(work,kind,jobs):
     return {k for k in jobs if attempt_path(work,kind,*k).exists()}
 
+def reviewed_minute_jobs(work,jobs,report):
+    """Skip complete prior probes even when no download was necessary.
+    Only credit receipts bound to the current source hashes and exact keys.
+    Partial probes and missing/tampered candidate files remain reviewable.
+    Download intent still independently prevents a repeated provider call.
+    """
+    reviewed=set()
+    for p in sorted(work.glob("exact-source-pilot-*/receipt.json")):
+        doc=load(p)
+        summary=doc.get("summary",{})
+        if summary.get("format")!="exact_gap_source_pilot_v1":
+            continue
+        if summary.get("formal_market_files_written") is not False:
+            continue
+        expected_sha=summary.get("1min_private_candidate_sha256")
+        candidate=p.parent/"1min-candidates.parquet"
+        verified_candidate=False
+        if expected_sha and candidate.is_file() and not candidate.is_symlink():
+            with candidate.open("rb") as f:
+                digest=hashlib.sha256()
+                for chunk in iter(lambda:f.read(1024*1024),b""):
+                    digest.update(chunk)
+                verified_candidate=digest.hexdigest()==expected_sha
+        for r in doc.get("minute",[]):
+            key=(r.get("month"),r.get("symbol"))
+            if key not in jobs or r.get("error"):
+                continue
+            month=key[0]
+            if (r.get("formal_day_sha256")!=report["day_sha256"].get(month)
+                or r.get("formal_minute_sha256")!=report["minute_sha256"].get(month)):
+                continue
+            records=r.get("records",[])
+            if len(records)!=len(jobs[key]) or r.get("target_days")!=len(records):
+                continue
+            if {x.get("day") for x in records}!={str(d) for d in jobs[key]}:
+                continue
+            if not all(isinstance(x.get("classification"),str) and
+                       (x["classification"]=="VERIFIED_PRIVATE_241" or x["classification"].startswith("UNRESOLVED:"))
+                       for x in records):
+                continue
+            if any(x["classification"]=="VERIFIED_PRIVATE_241" for x in records) and not verified_candidate:
+                continue
+            reviewed.add(key)
+    return reviewed
+
 def code(s):
     return s[2:]+"."+s[:2]
 
@@ -93,13 +139,14 @@ def download(xtdata,work,kind,bucket,s,start,end):
 def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
     dj,dr,mj,mr=plan(work)
     da,ma=attempted(work,"day",dj),attempted(work,"minute",mj)
+    reviewed_m=reviewed_minute_jobs(work,mj,mr)
     dkeys=rank(dj,da)
     # Prioritize the nine SH/SZ gaps before the larger BJ backlog.
     mkeys=sorted(rank(mj,ma),key=lambda k:(k[1].startswith("BJ"), k in ma,
                      -int(k[0].replace("-","")), -len(mj[k]),k[1]))
     if download_budget:
         dkeys=[k for k in dkeys if k not in da]
-        mkeys=[k for k in mkeys if k not in ma]
+        mkeys=[k for k in mkeys if k not in ma and k not in reviewed_m]
     # A wholly missing stock-year has no same-year calibration controls.
     # Prefer at least five observed dates for the first traded-source pilot;
     # retain wholly missing jobs in the plan, not as certified nontrading.
@@ -115,6 +162,7 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
              "day_keys":sum(map(len,dj.values())),"minute_keys":sum(map(len,mj.values())),
              "day_jobs_total":len(dj),"minute_jobs_total":len(mj),
              "day_jobs_previously_attempted":len(da),"minute_jobs_previously_attempted":len(ma),
+             "minute_jobs_previously_reviewed":len(reviewed_m),
              "chosen_day_jobs":[[y,s,len(dj[(y,s)])] for y,s in chosen_d],
              "chosen_minute_jobs":[[m,s,len(mj[(m,s)])] for m,s in chosen_m],
              "formal_market_files_written":False,"download_calls":0}

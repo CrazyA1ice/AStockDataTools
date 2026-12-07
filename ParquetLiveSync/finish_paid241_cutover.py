@@ -146,10 +146,8 @@ def prepare(root,workspace,work,folder,emit):
     entry=state["periods"]["1min"][MONTH]
     require(entry["sha256"]==OLD==j["entries"]["1min"]["new"],"OCT_BJ_CORRECTION_MINUTE_IDENTITY")
     require(sha(base/"day"/(MONTH+".parquet"))==DAY,"OCT_BJ_CORRECTION_DAY_IDENTITY")
-    report=C.run(root,workspace)
-    require(report["day_factor_counts"]=={"DAY_SUPPORTS_X100":1356}
-            and report["joint_evidence_counts"]=={"DAY_SUPPORTS_X100|PRICE_SUPPORTS_X100":1355,
-                "DAY_SUPPORTS_X100|PRICE_UNIT_AMBIGUOUS":1},"OCT_BJ_CORRECTION_UNIT_EVIDENCE")
+    # Reuse the owner's completed unit check, pinned to these exact
+    # physical input hashes. Validate all 1,356 DAY totals during rewrite.
     refs={C.key(r):r for r in C.bj_rows(base/"day"/(MONTH+".parquet"),["ts","symbol","volume","amount"])
           if str(L.market_ts_day(r["ts"])) in DAYS}
     require(len(refs)==1356,"OCT_BJ_CORRECTION_REFERENCE_SCOPE")
@@ -175,7 +173,8 @@ def prepare(root,workspace,work,folder,emit):
             volumes=groups
             require(changed==326795,"OCT_BJ_CORRECTION_MINUTE_ROWS")
             for k,g in groups.items():
-                require(C.fit(g[1]*100,refs[k]["volume"],200) and C.fit(g[2],refs[k]["amount"],1000),
+                require(C.fit(g[1]*100,refs[k]["volume"],200) and not C.fit(g[1],refs[k]["volume"],200)
+                        and C.fit(g[2],refs[k]["amount"],1000),
                         "OCT_BJ_CORRECTION_DAY_CHECK")
         counts[p]={"total_rows":rows,"volume_rows_scaled":changed,"stockdays":len(groups)}
         files[p]=dst

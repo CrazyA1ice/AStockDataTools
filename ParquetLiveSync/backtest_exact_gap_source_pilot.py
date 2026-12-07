@@ -321,7 +321,7 @@ def main():
     p.add_argument("--minute-jobs",type=int,default=3)
     p.add_argument("--download-budget",type=int,default=0)
     a=p.parse_args()
-    require(0<=a.day_jobs<=10 and 0<=a.minute_jobs<=10 and 0<=a.download_budget<=10,"BOUNDED_PILOT")
+    require(0<=a.day_jobs<=10 and 0<=a.minute_jobs<=30 and 0<=a.download_budget<=30,"BOUNDED_PILOT")
     require(not a.download_budget or a.probe,"DOWNLOAD_REQUIRES_PROBE")
     kwargs=dict(day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe)
     require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")

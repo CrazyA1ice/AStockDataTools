@@ -71,6 +71,54 @@ def assess(stage: str, exit_code, log_text: str, *, expected_sources=()):
               "data_validation": "UNVERIFIED" if ran else "FAIL",
               "cross_validation": "UNVERIFIED",
               "detail": "无当次结构化校验回执" if ran else "步骤执行失败，旧数据未据此判为损坏"}
+    # The already-current path performs a new read-only physical verification
+    # instead of pretending that a new update window was staged.
+    if stage == "EIGHT_PERIODS" and receipt is None:
+        existing = _last_json(log_text, "MARKET_CATCHUP_EXISTING_VERIFICATION=")
+        if isinstance(existing, dict):
+            periods = {"1min", "5min", "15min", "30min", "60min", "day", "week", "month"}
+            target = existing.get("target")
+            cutoffs = existing.get("cutoffs")
+            labels = existing.get("closed_labels")
+            files = existing.get("files")
+            accepted, expected, bad = (existing.get(k) for k in ("accepted", "expected", "quarantined"))
+            valid = (ran and existing.get("format") == "market_existing_day_verification_v1"
+                     and isinstance(target, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", target)
+                     and "MARKET_CATCHUP_ALREADY_AT_TARGET=TRUE" in log_text.splitlines()
+                     and "MARKET_CATCHUP_TARGET_CHINA="+target in log_text.splitlines()
+                     and "MARKET_CATCHUP_LAST_ACCEPTED="+target in log_text.splitlines()
+                     and existing.get("physical_sha_verified") is True
+                     and existing.get("derived_source_sha_aligned") is True
+                     and existing.get("formal_market_files_written") is False
+                     and existing.get("cross_validation") == "UNVERIFIED"
+                     and isinstance(existing.get("daily_receipt_sha256"), str)
+                     and re.fullmatch(r"[0-9a-f]{64}", existing["daily_receipt_sha256"])
+                     and all(type(x) is int and x >= 0 for x in (accepted, expected, bad))
+                     and 0 < accepted <= expected and accepted+bad == expected
+                     and existing.get("status") == ("PARTIAL" if bad else "PASS")
+                     and isinstance(cutoffs, dict) and set(cutoffs) == periods
+                     and all(cutoffs[p] == target for p in periods-{"week", "month"})
+                     and isinstance(labels, dict) and set(labels) == {"week", "month"}
+                     and all(isinstance(labels[p], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", labels[p])
+                             and cutoffs[p] == labels[p] <= target for p in labels)
+                     and isinstance(files, dict) and set(files) == periods
+                     and all(isinstance(v, dict) and type(v.get("rows")) is int and v["rows"] > 0
+                             and isinstance(v.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", v["sha256"])
+                             for v in files.values()))
+            if valid:
+                result.update(data_validation="PARTIAL" if bad else "PASS",
+                              detail=f"目标日{target}已入库；本轮复核正式文件及账本，接收{accepted}/{expected}，隔离{bad}",
+                              verification_scope="EXISTING_COMMITTED_TARGET_READONLY",
+                              accepted=accepted, expected=expected, quarantined=bad)
+            else:
+                result.update(data_validation="FAIL" if not ran else "UNVERIFIED",
+                              detail="已到目标日的物理验证回执不完整")
+            # Never infer new independent source sampling from a persisted
+            # daily receipt; preserve explicit disagreement if logged.
+            if any(m and m.group(2) == "PRICE_DISAGREES"
+                   for m in (SOURCE_SAMPLE.match(line) for line in log_text.splitlines())):
+                result["cross_validation"] = "FAIL"
+            return result
     if not isinstance(receipt, dict):
         return result
 

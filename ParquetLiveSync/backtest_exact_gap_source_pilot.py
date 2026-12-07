@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Resume exact PR125/127 and 2026 minute-gap reports without rediscovery.
+Default: plan only. Probe is bounded, stages real candidates privately, never
+writes formal market files. Existing download intentions are never retried.
+"""
+from __future__ import annotations
+import argparse
+from collections import defaultdict, Counter
+from datetime import date, datetime
+import json
+import os
+from pathlib import Path
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+def load(path):
+    require(path.is_file() and not path.is_symlink(), "MISSING_OR_LINKED_REPORT:"+str(path))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+def groups(records, *, day):
+    result = defaultdict(set)
+    for r in records:
+        d = date.fromisoformat(r["day"])
+        s = r["symbol"]
+        require(len(s)==8 and s[:2] in ("SH","SZ","BJ") and s[2:].isdigit(), "BAD_SYMBOL")
+        if day:
+            if r["classification"] == "REPAIRED_REAL_TRADED_DAY":
+                continue
+            bucket = str(d.year)
+        else:
+            if r["classification"] != "ABSENT" or not r.get("formal_day_positive"):
+                continue
+            if not (r.get("bj_history_window") or r.get("prior_nine")):
+                continue
+            bucket = d.strftime("%Y-%m")
+        result[(bucket,s)].add(d)
+    return result
+
+def rank(jobs, attempted):
+    # Recent history first, unattempted first within that period, then
+    # largest number of exact keys per provider call.
+    return sorted(jobs, key=lambda k:(-int(k[0].replace("-","")),
+                 k in attempted, -len(jobs[k]), k[1]))
+
+def plan(work):
+    last=load(work/"last-day-repair.json")
+    require(last["format"]=="backtest_pr125_pr127_targeted_day_v1","DAY_REPORT_IDENTITY")
+    dirs=Path(last["run_dir"]).resolve()
+    require(dirs.parent==work.resolve(),"DAY_REPORT_OUTSIDE_WORK")
+    day_jobs={}; day_reports={}
+    for item in last["years"]:
+        year=str(item["year"])
+        p=Path(item["exact_gap_report"])
+        require(p.resolve().is_relative_to(dirs),"GAP_REPORT_OUTSIDE_RUN")
+        doc=load(p)
+        require(str(doc["year"])==year and doc["format"]==last["format"],"YEAR_REPORT_IDENTITY")
+        require(len(doc["records"])==item["calendar_matrix_missing"],"YEAR_REPORT_COUNT")
+        require(all(r["day"][:4]==year for r in doc["records"]),"YEAR_RECORD_SCOPE")
+        require(len({(r["symbol"],r["day"]) for r in doc["records"]})==len(doc["records"]),"DUPLICATE_DAY_KEY")
+        day_jobs.update(groups(doc["records"],day=True))
+        day_reports[year]=doc
+    minute=load(work/"minute-exact-review.json")
+    require(minute["report"]["format"]=="backtest_targeted_2026_market_status_v1","MINUTE_REPORT_IDENTITY")
+    keys=[(r["symbol"],r["day"]) for r in minute["records"]]
+    require(len(set(keys))==len(keys),"DUPLICATE_MINUTE_REPORT_KEY")
+    return day_jobs,day_reports,groups(minute["records"],day=False),minute["report"]
+
+def attempt_path(work,kind,bucket,s):
+    if kind=="day":
+        return work/"download_attempts"/(bucket+"-"+s+".json")
+    return work/"exact_gap_minute_download_attempts"/(bucket+"-"+s+".json")
+
+def attempted(work,kind,jobs):
+    return {k for k in jobs if attempt_path(work,kind,*k).exists()}
+
+def code(s):
+    return s[2:]+"."+s[:2]
+
+def download(xtdata,work,kind,bucket,s,start,end):
+    path=attempt_path(work,kind,bucket,s)
+    path.parent.mkdir(exist_ok=True)
+    with path.open("x",encoding="utf-8") as f:
+        json.dump({"period":"1d" if kind=="day" else "1m","symbol":s,
+                   "start":str(start),"end":str(end),"source":"exact_gap_source_pilot_v1"},f)
+        f.flush()
+        os.fsync(f.fileno())
+    xtdata.download_history_data2([code(s)],period="1d" if kind=="day" else "1m",
+        start_time=start.strftime("%Y%m%d"),end_time=end.strftime("%Y%m%d"),
+        callback=None,incrementally=False)
+
+def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False):
+    dj,dr,mj,mr=plan(work)
+    da,ma=attempted(work,"day",dj),attempted(work,"minute",mj)
+    dkeys=rank(dj,da)
+    # Prioritize the nine SH/SZ gaps before the larger BJ backlog.
+    mkeys=sorted(rank(mj,ma),key=lambda k:(k[1].startswith("BJ"), k in ma,
+                     -int(k[0].replace("-","")), -len(mj[k]),k[1]))
+    if download_budget:
+        dkeys=[k for k in dkeys if k not in da]
+        mkeys=[k for k in mkeys if k not in ma]
+    chosen_d=dkeys[:day_limit]
+    chosen_m=mkeys[:minute_limit]
+    # A minute job is a symbol-month; a daily job a symbol-year.
+    summary={"format":"exact_gap_source_pilot_v1",
+             "day_keys":sum(map(len,dj.values())),"minute_keys":sum(map(len,mj.values())),
+             "day_jobs_total":len(dj),"minute_jobs_total":len(mj),
+             "day_jobs_previously_attempted":len(da),"minute_jobs_previously_attempted":len(ma),
+             "chosen_day_jobs":[[y,s,len(dj[(y,s)])] for y,s in chosen_d],
+             "chosen_minute_jobs":[[m,s,len(mj[(m,s)])] for m,s in chosen_m],
+             "formal_market_files_written":False,"download_calls":0}
+    print("EXACT_GAP_PLAN="+json.dumps(summary,sort_keys=True),flush=True)
+    if not probe:
+        return summary
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import backtest_targeted_day_repair as H
+    import backtest_targeted_market_contract as M
+    import update_market as U
+    from xtquant import xtdata
+    base=H.L.storage_root(root)
+    out=work/("exact-source-pilot-"+datetime.now(H.L.UTC8).strftime("%Y%m%d-%H%M%S-%f"))
+    out.mkdir()
+    remaining=download_budget
+    day_results=[]; minute_results=[]; candidates=[]; minute_candidates=[]
+    # Read only selected annual files, not all 15 years. Bind to existing
+    # exact reports; if source changed do not trust stale gap keys.
+    for year in sorted({y for y,s in chosen_d},reverse=True):
+        y=int(year)
+        p=H.annual(base,"day",y)
+        digest=dr[year].get("source_day_sha256_after") or dr[year]["source_day_sha256"]
+        require(H.L.hash_file(p)==digest,"STALE_DAY_REPORT:"+year)
+        syms={s for yy,s in chosen_d if yy==year}
+        original={s:{} for s in syms}
+        for r in H.selected_rows(p,syms):
+            s=H.L.normal_symbol(r["symbol"]); d=H.L.market_ts_day(r["ts"])
+            require(d not in original[s] and H.valid(r,False),"BAD_CONTROL_DAY")
+            original[s][d]=r
+        require(H.L.hash_file(p)==digest,"DAY_SOURCE_CHANGED")
+        start,end=date(y,1,1),date(y,12,31)
+        calendar=set(H.Q.read_calendar_before_download(xtdata,start,end))
+        for s in sorted(syms):
+            gaps=dj[(year,s)]
+            require(gaps<=calendar and not gaps.intersection(original[s]),"STALE_OR_OFF_CALENDAR_GAP")
+            rec={"year":y,"symbol":s,"target_days":len(gaps),"formal_control_days":len(original[s]),
+                 "download_attempted":False}
+            def read():
+                return H.qmt_rows(H.Q.read_qmt(xtdata,[code(s)],"1d",start,end).get(code(s)),start,end)
+            try:
+                raw=read()
+                rec["before_raw_rows"]=len(raw)
+                rec["before_positive_controls"]=sum(H.valid(raw[d]) and H.valid(original[s][d])
+                                                  for d in set(raw)&set(original[s]))
+                if remaining and any(d not in raw for d in gaps) and not attempt_path(work,"day",year,s).exists():
+                    remaining-=1;summary["download_calls"]+=1;rec["download_attempted"]=True
+                    download(xtdata,work,"day",year,s,start,end)
+                    raw=read()
+                gate=H.calibrate(original[s],raw)
+                rec.update(raw_rows=len(raw),positive_controls=sum(H.valid(raw[d]) and H.valid(original[s][d])
+                           for d in set(raw)&set(original[s])),calibration=gate)
+                try:
+                    meta=xtdata.get_instrument_detail(code(s)) or {}
+                except Exception as exc:
+                    meta={};rec["metadata_error"]=str(exc)[:200]
+                if not isinstance(meta,dict):meta={}
+                rec["metadata"]={k:str(meta.get(k,"")) for k in ("OpenDate","ExpireDate","InstrumentStatus")}
+                found={}; classifications=[]
+                for d in sorted(gaps):
+                    status=H.classify(d,raw.get(d),gate,original[s],meta)
+                    if status=="TRADED_DAY_CANDIDATE":
+                        if gate["first_anchor"]<=str(d)<=gate["last_anchor"]:
+                            found[(s,d)]=H.candidate(s,d,raw[d],gate)
+                        else:status="TRADED_DAY_OUTSIDE_CALIBRATION_ANCHORS"
+                    classifications.append({"day":str(d),"classification":status})
+                approved,reasons,_=H.rollup_gate(base,y,original,found)
+                for row in classifications:
+                    key=(s,date.fromisoformat(row["day"]))
+                    if key in found:
+                        row["classification"]="CONFIRMED_MISSING_DAY_ROLLUP_MATCH" if key in approved else "TRADED_DAY_ROLLUP_UNRESOLVED"
+                        row["rollup_reasons"]=reasons.get(key,[])
+                rec["records"]=classifications
+                rec["classes"]=dict(Counter(r["classification"] for r in classifications))
+                candidates.extend(found[k] for k in sorted(approved))
+                rec["confirmed_private_candidates"]=len(approved)
+            except Exception as exc:
+                rec["error"]=type(exc).__name__+":"+str(exc)[:300]
+            day_results.append(rec)
+            print("EXACT_GAP_DAY_PROBE="+json.dumps({k:v for k,v in rec.items() if k!="records"},sort_keys=True),flush=True)
+        require(H.L.hash_file(p)==digest,"DAY_SOURCE_CHANGED")
+    # Existing independent DAY is the only admission reference; no daily
+    # bar manufactured from the recovered minute candidate.
+    for month in sorted({m for m,s in chosen_m}):
+        refs,day_hash=M.day_rows(base,month)
+        require(day_hash==mr["day_sha256"][month],"STALE_MINUTE_DAY_REFERENCE")
+        p=M.month_path(base,"1min",month)
+        digest=mr["minute_sha256"][month]
+        require(H.L.hash_file(p)==digest,"STALE_MINUTE_REPORT")
+        keys={(str(d),s) for m,s in chosen_m if m==month for d in mj[(m,s)]}
+        existing=M.minute_groups(p,keys)
+        require(not any(existing.values()),"TARGET_MINUTE_KEY_ALREADY_PRESENT")
+        for m,s in (k for k in chosen_m if k[0]==month):
+            gaps=sorted(mj[(m,s)])
+            rec={"month":m,"symbol":s,"target_days":len(gaps),"download_attempted":False}
+            before={};errors={}
+            def get(d):
+                try:
+                    return U._native_cache_day(xtdata,code(s),d)
+                except Exception as exc:
+                    errors[d]=type(exc).__name__+":"+str(exc)[:200]
+                    return None
+            for d in gaps:before[d]=get(d)
+            rec["before_full_native_days"]=sum(r is not None for r in before.values())
+            if remaining and any(r is None for r in before.values()) and not attempt_path(work,"minute",m,s).exists():
+                remaining-=1;summary["download_calls"]+=1;rec["download_attempted"]=True
+                try:
+                    download(xtdata,work,"minute",m,s,gaps[0],gaps[-1])
+                except Exception as exc:
+                    rec["download_error"]=str(exc)[:300]
+                for d in gaps:
+                    if before[d] is None:before[d]=get(d)
+            records=[]
+            try:
+                calib=None if s.startswith("BJ") else M.D._sealed_calibration(root)
+                for d in gaps:
+                    try:
+                        ref=refs.get((str(d),s))
+                        require(H.valid(ref or {}),"NO_POSITIVE_FORMAL_DAY")
+                        require(before[d] is not None,errors.get(d,"NO_NATIVE_DAY"))
+                        table=U.normal_qmt_day(before[d],code(s),d,ref,calib,
+                              bj_gate=U.BJ_DAILY_GATE if s.startswith("BJ") else None,
+                              allow_zero_turnover_quote_only=False)
+                        require(table.num_rows==241,"NOT_241")
+                        minute_candidates.extend(table.to_pylist())
+                        status="VERIFIED_PRIVATE_241"
+                    except Exception as exc:
+                        status="UNRESOLVED:"+str(exc)[:220]
+                    records.append({"day":str(d),"classification":status})
+            except Exception as exc:
+                rec["error"]=str(exc)[:300]
+            rec["records"]=records
+            rec["classes"]=dict(Counter(r["classification"] for r in records))
+            minute_results.append(rec)
+            print("EXACT_GAP_MINUTE_PROBE="+json.dumps({k:v for k,v in rec.items() if k!="records"},sort_keys=True),flush=True)
+        require(H.L.hash_file(p)==digest and H.L.hash_file(M.month_path(base,"day",month))==day_hash,"MINUTE_OR_DAY_CHANGED")
+    for name,rows in (("day",candidates),("1min",minute_candidates)):
+        if rows:
+            p=out/(name+"-candidates.parquet")
+            pq.write_table(pa.Table.from_pylist(rows,schema=H.S.SCHEMA),p,compression="zstd")
+            summary[name+"_private_candidate_sha256"]=H.L.hash_file(p)
+    summary.update(day_private_candidates=len(candidates),minute_private_stockdays=len(minute_candidates)//241,
+                   run_dir=str(out),formal_market_files_written=False)
+    H.S._save(out/"receipt.json",{"summary":summary,"day":day_results,"minute":minute_results})
+    print("EXACT_GAP_SOURCE_RESULT="+json.dumps(summary,sort_keys=True),flush=True)
+    return summary
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--root",type=Path,required=True)
+    p.add_argument("--work",type=Path,required=True)
+    p.add_argument("--probe",action="store_true")
+    p.add_argument("--day-jobs",type=int,default=3)
+    p.add_argument("--minute-jobs",type=int,default=3)
+    p.add_argument("--download-budget",type=int,default=0)
+    a=p.parse_args()
+    require(0<=a.day_jobs<=10 and 0<=a.minute_jobs<=10 and 0<=a.download_budget<=10,"BOUNDED_PILOT")
+    require(not a.download_budget or a.probe,"DOWNLOAD_REQUIRES_PROBE")
+    run(a.root,a.work,day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe)
+
+if __name__=="__main__":
+    main()

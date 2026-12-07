@@ -76,6 +76,36 @@ def attempt_path(work,kind,bucket,s):
 def attempted(work,kind,jobs):
     return {k for k in jobs if attempt_path(work,kind,*k).exists()}
 
+def rebase_chain(report):
+    """Return a continuous disjoint append chain, including legacy v1 reports."""
+    chain=report.get("exact_append_rebases")
+    if chain is None:
+        legacy=report.get("exact_append_rebase")
+        chain=[legacy] if legacy else []
+    require(isinstance(chain,list),"REBASE_CHAIN_TYPE")
+    tail={};seen=set()
+    for proof in chain:
+        month=proof["month"]
+        require(proof["day_sha256"]==report["day_sha256"][month],"REBASE_CHAIN_DAY")
+        old,new=proof["old_minute_sha256"],proof["new_minute_sha256"]
+        require(old!=new and (month not in tail or tail[month]==old),"REBASE_CHAIN_DISCONTINUITY")
+        keys={tuple(k) for k in proof["committed_keys"]}
+        require(len(keys)==len(proof["committed_keys"]) and not keys&seen
+                and all(len(k)==2 and k[0][:7]==month for k in keys),"REBASE_CHAIN_KEYS")
+        seen.update(keys);tail[month]=new
+    require(all(report["minute_sha256"][m]==h for m,h in tail.items()),"REBASE_CHAIN_CURRENT_SOURCE")
+    return chain
+
+def rebase_removed_keys(report,month,old_sha):
+    current=report["minute_sha256"].get(month)
+    if old_sha==current:return set()
+    removed=set();cursor=old_sha
+    for proof in rebase_chain(report):
+        if proof["month"]==month and proof["old_minute_sha256"]==cursor:
+            removed.update(tuple(k) for k in proof["committed_keys"])
+            cursor=proof["new_minute_sha256"]
+    return removed if cursor==current else None
+
 def reviewed_minute_jobs(work,jobs,report):
     """Skip complete prior probes even when no download was necessary.
     Only credit receipts bound to the current source hashes and exact keys.
@@ -112,13 +142,9 @@ def reviewed_minute_jobs(work,jobs,report):
             if r.get("formal_minute_sha256")!=report["minute_sha256"].get(month):
                 # An explicit append-only rebase retains prior unresolved
                 # review evidence, but only removes verified committed keys.
-                proof=report.get("exact_append_rebase",{})
-                if not (proof.get("month")==month
-                        and proof.get("old_minute_sha256")==r.get("formal_minute_sha256")
-                        and proof.get("new_minute_sha256")==report["minute_sha256"].get(month)
-                        and proof.get("day_sha256")==r.get("formal_day_sha256")):
+                committed=rebase_removed_keys(report,month,r.get("formal_minute_sha256"))
+                if committed is None:
                     continue
-                committed={tuple(k) for k in proof.get("committed_keys",[])}
                 removed=[x for x in records if (x.get("day"),key[1]) in committed]
                 if any(x.get("classification")!="VERIFIED_PRIVATE_241" for x in removed):
                     continue

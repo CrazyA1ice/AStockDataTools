@@ -54,7 +54,7 @@ def validate_prior(path,p,month,accepted):
     old=S._json(path)
     require(old.get("period")==p and old.get("year")==int(month[:4])
             and old.get("month")==int(month[5:])
-            and bool(set(accepted)&{old.get("new_sha256"),old.get("old_sha256")}),
+            and bool((set(accepted)-{None})&{old.get("new_sha256"),old.get("old_sha256")}),
             "CUTOVER_UNRELATED_PRIOR_TRANSACTION:"+p+":"+month)
 
 def reconcile_nov(root,workspace,work,emit):
@@ -162,6 +162,8 @@ def prepare(root,workspace,work,folder,emit):
     for p in PERIODS:
         e=j["entries"][p]
         require(before[p]==e["new"],"OCT_BJ_CORRECTION_PHYSICAL_DRIFT:"+p)
+        if e["old"] is not None:
+            require(sha(e["backup"])==e["old"],"OCT_BJ_ORIGINAL_MIGRATION_BACKUP_CHANGED:"+p)
         if p!="1min":
             require(derived["months"][p][MONTH]["sha256"]==before[p],"OCT_BJ_CORRECTION_LEDGER_DRIFT")
             validate_prior(targets["tx_"+p],p,MONTH,{e["old"],e["new"]})
@@ -238,7 +240,9 @@ def commit(root,workspace,folder,doc,emit):
     S._save(folder/"complete.json",{"format":FORMAT,"journal_sha256":sha(folder/"journal.json")})
 
 def run(root,workspace,work,emit=print):
+    import qmt_backtest_bulk_private as B
     root,workspace,work=map(Path,(root,workspace,work))
+    work=B.check_work(work)
     require(workspace.name=="market_update" and workspace.parent==work.parent,"CUTOVER_WORKSPACE_SCOPE")
     folder=work/"repair_241_month"/"oct_bj_share_correction"
     require(not folder.is_symlink() and not folder.parent.is_symlink(),"CUTOVER_FOLDER_LINK")

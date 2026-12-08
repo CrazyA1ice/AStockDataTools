@@ -3,6 +3,8 @@ from datetime import date
 from pathlib import Path
 import sys
 import unittest
+import json
+import tempfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import backtest_baostock_day_pilot as B
 
@@ -33,6 +35,49 @@ class BaoStockPilotTests(unittest.TestCase):
         d=date(2025,1,6);raw=B.parse_rows([self.row("1","100","1000")],"SH600000",{d})
         self.assertEqual(B.evaluate({d},raw,None,lambda r:True)[0]["classification"],"POSITIVE_TRADED_ROW_UNCALIBRATED")
         self.assertEqual(B.evaluate({d},raw,{"anchors":5},lambda r:True)[0]["classification"],"POSITIVE_TRADED_ROW_CALIBRATED")
+    def test_diagnostic_does_not_relax_suspension_gate(self):
+        r=dict(zip(B.FIELDS,self.row()))
+        self.assertEqual(B.diagnostic(r),"STATUS0_FLAT_MATCH_PRECLOSE")
+        r["preclose"]="9"
+        self.assertEqual(B.diagnostic(r),"STATUS0_FLAT_DIFFERENT_PRECLOSE")
+        r["open"]=""
+        self.assertEqual(B.diagnostic(r),"STATUS0_ZERO_TURNOVER_PRICE_MISSING")
+        r["volume"]="100"
+        self.assertEqual(B.diagnostic(r),"STATUS0_NONZERO_TURNOVER")
+        self.assertEqual(B.diagnostic(None),"DATE_ABSENT")
+
+    def test_resume_only_exact_current_receipt(self):
+        d=date(2025,1,6);k=("2025","SH600000")
+        jobs={k:{d}}
+        reports={"2025":{"calendar":[str(d)],"source_day_sha256":"current"}}
+        doc={"summary":{"year":"2025","symbol":k[1],"target_days":1,
+                        "provider_rows":1,"classes":{"PROVIDER_SUSPENSION_EVIDENCE":1},
+                        "formal_day_sha256":"current","formal_market_files_written":False},
+             "fields":list(B.FIELDS),"provider_rows":[self.row()],
+             "records":[{"day":str(d),"classification":"PROVIDER_SUSPENSION_EVIDENCE"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"2025-SH600000.json"
+            p.write_text(json.dumps(doc),encoding="utf-8")
+            self.assertEqual(B.receipt_job(p,jobs,reports)[0],k)
+            doc["summary"]["formal_day_sha256"]="old"
+            p.write_text(json.dumps(doc),encoding="utf-8")
+            self.assertIsNone(B.receipt_job(p,jobs,reports))
+            doc["summary"]["formal_day_sha256"]="current"
+            doc["records"][0]["day"]="2025-01-07"
+            p.write_text(json.dumps(doc),encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"BAOSTOCK_RECEIPT_SCOPE"):
+                B.receipt_job(p,jobs,reports)
+
+    def test_batch_prefers_historical_large_gaps_and_skips_reviewed(self):
+        q={"jobs":[{"year":y,"symbol":s,"observed_days":n,
+                    "unresolved_keys":g,"prior_download_intent":True}
+                   for y,s,n,g in [("2015","SH600001",12,200),
+                                     ("2016","SH600002",12,150),
+                                     ("2025","SH600003",15,4),
+                                     ("2016","SH600004",0,244)]]}
+        self.assertEqual(B.batch_choose(q,{("2016","SH600002")},2),
+                         [("2015","SH600001"),("2025","SH600003")])
+
     def test_sample_is_bounded_and_includes_old_years(self):
         jobs={k:set() for k in B.CONTROL_JOBS}
         q={"priority_jobs":[{"year":y,"symbol":"SH600000"} for y in ("2025","2015","2016")]}

@@ -121,10 +121,30 @@ def existing_receipts(work,jobs,reports):
         seen[k]=doc
     return seen
 
-def batch_choose(queue,reviewed,limit):
+def interrupted_jobs(work,jobs,reports,reviewed):
+    """An unfinished query intent is operational evidence only, not a receipt."""
+    interrupted=set()
+    for path in sorted(work.glob("baostock-day-pilot-*/*.intent")):
+        item=P.load(path)
+        k=(str(item["year"]),item["symbol"])
+        if k not in jobs or k in reviewed:continue
+        doc=reports[k[0]]
+        expected=doc.get("source_day_sha256_after") or doc["source_day_sha256"]
+        if item.get("formal_day_sha256")!=expected:continue
+        P.require(item.get("format")=="baostock_day_query_intent_v1"
+                  and path.name==k[0]+"-"+k[1]+".intent"
+                  and item.get("target_dates")==sorted(str(d) for d in jobs[k]),
+                  "BAOSTOCK_INTENT_SCOPE")
+        interrupted.add(k)
+    return interrupted
+
+def batch_choose(queue,reviewed,limit,*,deferred=None,retry_interrupted=False):
+    deferred=set(deferred or ())
+    eligible=(lambda k:k in deferred) if retry_interrupted else (lambda k:k not in deferred)
     # QMT attempts are not evidence about independent BaoStock coverage.
     jobs=[j for j in queue["jobs"] if j["observed_days"]>=5
-          and (j["year"],j["symbol"]) not in reviewed]
+          and (j["year"],j["symbol"]) not in reviewed
+          and eligible((j["year"],j["symbol"]))]
     jobs.sort(key=lambda j:(0 if j["year"] in ("2015","2016") else 1,
                            -int(j["year"]),-j["unresolved_keys"],j["symbol"]))
     return [(j["year"],j["symbol"]) for j in jobs[:limit]]
@@ -160,7 +180,7 @@ def collect(bs,year,symbol):
     P.require(rs.error_code=="0","BAOSTOCK_CURSOR:"+str(rs.error_msg))
     return rows
 
-def run(root,work,*,batch_jobs=0,diagnose=False):
+def run(root,work,*,batch_jobs=0,diagnose=False,retry_interrupted=False):
     import backtest_targeted_day_repair as H
     dj,dr,_,_=P.plan(work)
     base=H.L.storage_root(root)
@@ -177,13 +197,19 @@ def run(root,work,*,batch_jobs=0,diagnose=False):
     import baostock as bs
     queue=Q.build(dr,set() if batch_jobs else P.attempted(work,"day",dj))
     reviewed=existing_receipts(work,dj,dr) if batch_jobs else {}
-    selected=batch_choose(queue,reviewed,batch_jobs) if batch_jobs else choose(dj,queue)
+    deferred=interrupted_jobs(work,dj,dr,reviewed) if batch_jobs else set()
+    selected=batch_choose(queue,reviewed,batch_jobs,deferred=deferred,
+                          retry_interrupted=retry_interrupted) if batch_jobs else choose(dj,queue)
+    print("BAOSTOCK_DEFERRED="+json.dumps({"interrupted_jobs":sorted(deferred),
+                    "retry_interrupted":retry_interrupted,"reviewed_jobs":len(reviewed),
+                    "remaining_fresh_jobs":len(batch_choose(queue,reviewed,len(queue["jobs"]),deferred=deferred))},
+                    sort_keys=True),flush=True)
     # Skip only receipts whose sealed annual file is still current.
     for year in sorted({k[0] for k in reviewed}):
         doc=dr[year];expected=doc.get("source_day_sha256_after") or doc["source_day_sha256"]
         P.require(H.L.hash_file(H.annual(base,"day",int(year)))==expected,"STALE_REVIEWED_DAY:"+year)
     if not selected:
-        print("BAOSTOCK_BATCH_NO_NEW_JOBS="+json.dumps({"reviewed_jobs":len(reviewed)}),flush=True)
+        print("BAOSTOCK_BATCH_NO_NEW_JOBS="+json.dumps({"reviewed_jobs":len(reviewed),"interrupted_jobs":sorted(deferred)}),flush=True)
         return {"jobs":0}
     out=work/("baostock-day-pilot-"+datetime.now(H.L.UTC8).strftime("%Y%m%d-%H%M%S-%f"))
     out.mkdir()
@@ -218,7 +244,14 @@ def run(root,work,*,batch_jobs=0,diagnose=False):
             calendar={date.fromisoformat(x) for x in doc["calendar"]}
             gaps=dj[(year,symbol)]
             P.require(gaps<=calendar and not gaps.intersection(original),"STALE_GAP_KEYS")
+            # Commit the exact intent before entering a potentially blocking provider call.
+            # A later valid receipt supersedes this marker, even after process termination.
+            H.S._save(out/(year+"-"+symbol+".intent"),{
+                "format":"baostock_day_query_intent_v1","year":year,"symbol":symbol,
+                "formal_day_sha256":digest,"target_dates":sorted(str(d) for d in gaps)})
+            print("BAOSTOCK_QUERY_BEGIN="+json.dumps({"year":year,"symbol":symbol}),flush=True)
             rows=collect(bs,year,symbol)
+            print("BAOSTOCK_QUERY_END="+json.dumps({"year":year,"symbol":symbol,"rows":len(rows)}),flush=True)
             raw=parse_rows(rows,symbol,calendar)
             traded={d:r for d,r in raw.items() if r["tradestatus"]=="1" and not r.get("numeric_invalid") and H.valid(r)}
             gate=H.calibrate(original,traded)
@@ -258,18 +291,22 @@ def main():
     p.add_argument("--worker",action="store_true")
     p.add_argument("--batch-jobs",type=int,default=0)
     p.add_argument("--diagnose",action="store_true")
+    p.add_argument("--retry-interrupted",action="store_true")
     a=p.parse_args()
     P.require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")
     P.require(0<=a.batch_jobs<=30 and not (a.batch_jobs and a.diagnose),"BAOSTOCK_BATCH_SCOPE")
+    P.require(not a.retry_interrupted or a.batch_jobs>0,"BAOSTOCK_RETRY_SCOPE")
     if not a.worker:
         cmd=[sys.executable,"-u","-B",str(Path(__file__).resolve()),"--root",str(a.root),"--work",str(a.work),"--worker","--batch-jobs",str(a.batch_jobs)]
         if a.diagnose:cmd.append("--diagnose")
+        if a.retry_interrupted:cmd.append("--retry-interrupted")
         try:sys.exit(subprocess.run(cmd,timeout=240,check=False).returncode)
         except subprocess.TimeoutExpired:
             print("BAOSTOCK_PILOT_TIMEOUT=240; completed per-job receipts retained",flush=True)
             sys.exit(124)
     import live_sync as LIVE
     LIVE.WORK=a.work.resolve().parent
-    with LIVE.exclusive_writer():run(a.root,a.work,batch_jobs=a.batch_jobs,diagnose=a.diagnose)
+    with LIVE.exclusive_writer():run(a.root,a.work,batch_jobs=a.batch_jobs,diagnose=a.diagnose,
+                                     retry_interrupted=a.retry_interrupted)
 
 if __name__=="__main__":main()

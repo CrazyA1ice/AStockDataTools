@@ -189,6 +189,23 @@ def run(root,work,*,batch_jobs=0,diagnose=False):
     out.mkdir()
     print("BAOSTOCK_PILOT_PLAN="+json.dumps({"jobs":selected,"reviewed_jobs":len(reviewed),"formal_market_files_written":False}),flush=True)
     P.require(bool(selected),"NO_PILOT_JOBS")
+    # Read each selected annual file once for its exact selected symbols.
+    controls={k:{} for k in selected}
+    sources={}
+    for year in sorted({y for y,s in selected}):
+        doc=dr[year]
+        source=H.annual(base,"day",int(year))
+        digest=doc.get("source_day_sha256_after") or doc["source_day_sha256"]
+        P.require(H.L.hash_file(source)==digest,"STALE_DAY_SOURCE:"+year)
+        symbols={s for y,s in selected if y==year}
+        for r in H.selected_rows(source,symbols):
+            symbol=H.L.normal_symbol(r["symbol"])
+            original=controls[(year,symbol)]
+            d=H.L.market_ts_day(r["ts"])
+            P.require(d not in original and H.valid(r,False),"INVALID_FORMAL_CONTROL")
+            original[d]=r
+        P.require(H.L.hash_file(source)==digest,"FORMAL_CONTROLS_CHANGED:"+year)
+        sources[year]=(source,digest)
     login=bs.login()
     P.require(login.error_code=="0","BAOSTOCK_LOGIN:"+str(login.error_msg))
     summaries=[]
@@ -196,14 +213,8 @@ def run(root,work,*,batch_jobs=0,diagnose=False):
         for year,symbol in selected:
             print("BAOSTOCK_PILOT_START="+json.dumps({"year":year,"symbol":symbol}),flush=True)
             doc=dr[year]
-            source=H.annual(base,"day",int(year))
-            digest=doc.get("source_day_sha256_after") or doc["source_day_sha256"]
-            P.require(H.L.hash_file(source)==digest,"STALE_DAY_SOURCE:"+year)
-            original={}
-            for r in H.selected_rows(source,{symbol}):
-                d=H.L.market_ts_day(r["ts"])
-                P.require(d not in original and H.valid(r,False),"INVALID_FORMAL_CONTROL")
-                original[d]=r
+            source,digest=sources[year]
+            original=controls[(year,symbol)]
             calendar={date.fromisoformat(x) for x in doc["calendar"]}
             gaps=dj[(year,symbol)]
             P.require(gaps<=calendar and not gaps.intersection(original),"STALE_GAP_KEYS")
@@ -217,7 +228,6 @@ def run(root,work,*,batch_jobs=0,diagnose=False):
                 for r in records:
                     if r["classification"]=="PROVIDER_SUSPENSION_EVIDENCE":
                         r["classification"]="SUSPENSION_STATUS_CONFLICTING_CONTROL"
-            P.require(H.L.hash_file(source)==digest,"FORMAL_DAY_CHANGED")
             summary={"year":year,"symbol":symbol,"target_days":len(gaps),"provider_rows":len(rows),
                      "positive_controls":sum(H.valid(original[d]) for d in set(original)&set(traded)),
                      "calibration":gate,"formal_day_sha256":digest,
@@ -230,6 +240,8 @@ def run(root,work,*,batch_jobs=0,diagnose=False):
             print("BAOSTOCK_PILOT_JOB="+json.dumps(summary,sort_keys=True),flush=True)
     finally:
         bs.logout()
+    for year,(source,digest) in sources.items():
+        P.require(H.L.hash_file(source)==digest,"FORMAL_DAY_CHANGED:"+year)
     counts=Counter()
     for r in summaries:counts.update(r["classes"])
     result={"format":"backtest_baostock_day_pilot_v1","jobs":len(summaries),

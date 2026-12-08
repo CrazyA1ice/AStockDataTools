@@ -48,7 +48,7 @@ def grouped_source(table):
     found = defaultdict(list)
     for row in table.to_pylist():
         stock = L.normal_symbol(row["symbol"])
-        if stock[:2] not in ("SH", "SZ") or len(stock) != 8:
+        if stock[:2] not in ("SH", "SZ", "BJ") or len(stock) != 8:
             continue
         found[(stock, _source_stamp(row["ts"]))].append(row)
     return found
@@ -437,7 +437,9 @@ def _derive_from_source(path, selected_days, rules, sealed, *, workspace, month,
                     raise ValueError("Duplicate or malformed paid 241 QMT stock-day "+
                                      sym+" "+str(day)+" bars="+str(len(single)))
                 code=sym[2:]+"."+sym[:2]
-                gate=B._calibration(sealed,code)
+                # The BJ physical 241 input was already calibrated independently
+                # at daily admission; do not misclassify it as SH_OTHER.
+                gate={"offset_ms":0} if sym.startswith("BJ") else B._calibration(sealed,code)
                 for period in PERIODS:
                     spec=rules[period]
                     aggregate=aggregate_stock_day(

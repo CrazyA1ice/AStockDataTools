@@ -29,6 +29,11 @@ import market_source_adapters as X
 from qmt_1m_probe import FIELDS, normalize_code
 
 FORMAT = "one_command_qmt_market_update_v1"
+# Actual 2026-11-27 QMT/TDX DAY overlap: 357 full native BJ stockdays,
+# 322 first-failure volume discrepancies; 12 logged samples show native lots
+# versus TDX local shares. Legacy Oct same-minute ×1 is NOT a shares proof.
+BJ_DAILY_GATE = {"offset_ms":0,"volume_factor":100.0,"amount_factor":1.0}
+BJ_DAILY_UNIT_EVIDENCE = "2026-11-27_QMT_TDX_DAY_NATIVE_LOTS_TO_LOCAL_SHARES"
 BOOTSTRAP_START = date(2026, 10, 14)
 BOOTSTRAP_END = date(2026, 11, 12)
 BASELINE_OCT_DAYS = ["2026-10-08", "2026-10-09",
@@ -64,8 +69,8 @@ def bootstrap(root, *, apply=True, progress=print, stage=B.P.BASE / "20261014_20
     )
     if any(
             state["periods"]["1min"].get(m) is not None
-            and state["periods"]["1min"][m].get("minute_grid_contract")
-            != S.PAID_241_CONTRACT for m in B.MONTHS):
+            and not S.accepted_historical_contract(m,state["periods"]["1min"][m])
+            for m in B.MONTHS):
         # Check BOTH existing months before writing EITHER month. A partial
         # bootstrap must never create a new 241 October month and then fail
         # on an already-present 240 November month.
@@ -77,6 +82,10 @@ def bootstrap(root, *, apply=True, progress=print, stage=B.P.BASE / "20261014_20
         # when bootstrap is already committed.
         progress("MARKET_BOOTSTRAP_ALREADY_INSTALLED_SKIP_HISTORY")
         return [{"status": "ALREADY_BOOTSTRAPPED", "months": list(B.MONTHS)}]
+    # Never bootstrap/append to the immutable mixed-grid October month.
+    if any(info.get("minute_grid_contract")==S.PAID_241_OCT_EXCEPTION_CONTRACT
+           for info in state["periods"]["1min"].values()):
+        raise ValueError("MIGRATED_OCTOBER_REQUIRES_COMPLETED_BOOTSTRAP_LEDGER")
     plan = B.resolve(root, stage, progress=progress)
     if (sum(len(codes) for codes in plan["expected"].values()) != 114749
             or plan["original"] + plan["recovered"] + plan["opening"] != 114739
@@ -189,7 +198,7 @@ def _reference_for_day(root, day):
     out = {}
     for bar in t.to_pylist():
         code = L.normal_symbol(bar["symbol"])
-        if (code[:2] not in ("SH", "SZ") or len(code) != 8
+        if (code[:2] not in ("SH", "SZ", "BJ") or len(code) != 8
                 or code[2:].isdigit() is False):
             continue
         if code in out:
@@ -296,7 +305,8 @@ def verify_materialized_ohlc(rows, expected):
 
 
 
-def normal_qmt_day(raw, code, day, expected, calibration):
+def normal_qmt_day(raw, code, day, expected, calibration, *, bj_gate=None,
+                   allow_zero_turnover_quote_only=False, day_advisory=None):
     """Calibrate one native 241-row QMT day to the purchased 241-row grid.
 
     The 09:30 source row is persisted separately, never merged into 09:31.
@@ -311,7 +321,12 @@ def normal_qmt_day(raw, code, day, expected, calibration):
         raise ValueError("QMT native minute outside requested date")
     if [(stamp.hour, stamp.minute) for stamp in clock] != sorted(P.GRID):
         raise ValueError("PAID_241_NATIVE_SOURCE_GRID_MISMATCH")
-    gate = B._calibration(calibration, code)
+    if L.normal_symbol(code).startswith("BJ"):
+        if bj_gate is None or bj_gate != BJ_DAILY_GATE:
+            raise ValueError("BJ_DAILY_REQUIRES_INDEPENDENT_CALIBRATION")
+        gate=bj_gate
+    else:
+        gate = B._calibration(calibration, code)
     # The old clock-offset fitting concerned TDX's 240 END-minute view;
     # a shifted 09:30 may no longer align with original paid 09:30.
     if gate["offset_ms"] != 0:
@@ -331,12 +346,143 @@ def normal_qmt_day(raw, code, day, expected, calibration):
                    for stamp in accepted["ts"].to_pylist()]
     if [(stamp.hour, stamp.minute) for stamp in clock_after] != sorted(P.GRID):
         raise ValueError("PAID_241_PURCHASED_MINUTE_LABEL_MISMATCH")
-    verify_materialized_ohlc(accepted.to_pylist(), expected)
+    materialized=accepted.to_pylist()
+    try:
+        verify_materialized_ohlc(materialized, expected)
+    except ValueError as exc:
+        if not allow_zero_turnover_quote_only or str(exc) not in (
+                "Independent official DAY materialized OHLC discrepancy: open",
+                "QMT materialized minute extrema exceed official DAY envelope"):
+            raise
+        from reconcile_paid241_nov_day_exceptions import exception_detail
+        detail=exception_detail(materialized,expected,str(exc))
+        if detail["classification"]!="ZERO_TURNOVER_QUOTE_ONLY":
+            raise
+        if day_advisory is not None:
+            day_advisory.append({"symbol":L.normal_symbol(code),"reason":str(exc),
+                                 "classification":detail["classification"]})
     return accepted
 
 def fetch_one(xtdata, code, day):
     """Only one missing day per code, not a repeated 90-day/history scan."""
-    return P.fetch_qmt(xtdata, code, day, day)
+    # Prefer existing full native QMT cache (including bulk-recovered history).
+    from qmt_backtest_bulk_private import read_qmt
+    from qmt_1m_probe import normalize_frame
+    try:
+        frame=read_qmt(xtdata,[code],"1m",day,day).get(code)
+        rows=normalize_frame(frame,code,day,day)
+        P.validate_full_days(rows,[day],code)
+        return rows
+    except (ValueError,KeyError,TypeError):
+        return P.fetch_qmt(xtdata, code, day, day)
+
+
+def _native_cache_day(xtdata, code, day):
+    from qmt_backtest_bulk_private import read_qmt
+    from qmt_1m_probe import normalize_frame
+    frame=read_qmt(xtdata,[code],"1m",day,day).get(code)
+    rows=normalize_frame(frame,code,day,day)
+    P.validate_full_days(rows,[day],code)
+    return rows
+
+
+def _bj_daily_candidates(xtdata, day, reference, calibration, bj_gate,
+                         max_failure_fraction, advisories, progress):
+    """Use the already proven BJ bulk SDK route for missing native stockdays.
+    Validate BJ separately before scanning SH/SZ. Full cached data that fail
+    the DAY gate are not downloaded again. No guessed unit conversion.
+    """
+    symbols=sorted(s for s in reference if s.startswith("BJ"))
+    ready={}
+    missing={}
+    bad={}
+    details=[]
+    downloads=0
+    def read(symbol):
+        return _native_cache_day(xtdata,symbol[2:]+".BJ",day)
+    def admit(symbol,raw):
+        try:
+            ready[symbol]=normal_qmt_day(raw,symbol[2:]+".BJ",day,
+                reference[symbol],calibration,bj_gate=bj_gate,
+                allow_zero_turnover_quote_only=True,day_advisory=advisories)
+            bad.pop(symbol,None)
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError) as exc:
+            bad[symbol]=type(exc).__name__+": "+str(exc)[:160]
+            if len(details)<12:
+                ref=reference[symbol]
+                details.append({"symbol":symbol,"reason":bad[symbol],
+                    "native_rows":len(raw),
+                    "native_volume":math.fsum(float(r["volume"]) for r in raw),
+                    "native_amount":math.fsum(float(r["amount"]) for r in raw),
+                    "day_volume":float(ref["volume"]),"day_amount":float(ref["amount"])})
+    for symbol in symbols:
+        try:
+            raw=read(symbol)
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError) as exc:
+            missing[symbol]=type(exc).__name__+": "+str(exc)[:160]
+            continue
+        admit(symbol,raw)
+    progress("MARKET_BJ_CACHE_FIRST="+json.dumps({"day":str(day),
+        "expected":len(symbols),"accepted":len(ready),"missing_native":len(missing),
+        "complete_native_rejected":len(bad)},sort_keys=True))
+    pending=list(missing)
+    for i in range(0,len(pending),20):
+        group=pending[i:i+20]
+        codes=[s[2:]+".BJ" for s in group]
+        try:
+            downloads+=1
+            xtdata.download_history_data2(codes,period="1m",
+                start_time=day.strftime("%Y%m%d"),end_time=day.strftime("%Y%m%d"),
+                callback=None,incrementally=False)
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError) as exc:
+            progress("MARKET_BJ_BATCH_DOWNLOAD_REVIEW="+json.dumps(
+                {"day":str(day),"stocks":codes,"reason":str(exc)[:180]}))
+        for symbol in group:
+            try:
+                raw=read(symbol)
+            except (ValueError,RuntimeError,TypeError,KeyError,OSError) as exc:
+                bad[symbol]=type(exc).__name__+": "+str(exc)[:160]
+                continue
+            admit(symbol,raw)
+        progress("MARKET_BJ_BATCH_PROGRESS="+json.dumps({"day":str(day),
+            "batch":downloads,"accepted":len(ready),"attempted_missing":i+len(group)}))
+    # A delayed last-stock cache result can become visible after later
+    # requests. Re-read just unresolved native keys once; no re-download.
+    for symbol in pending:
+        if symbol not in bad or symbol in ready:
+            continue
+        try:
+            raw=read(symbol)
+        except (ValueError,RuntimeError,TypeError,KeyError,OSError):
+            continue
+        admit(symbol,raw)
+    report={"day":str(day),"expected":len(symbols),"accepted":len(ready),
+        "rejected":len(bad),"bulk_download_calls":downloads,
+        "reason_counts":dict(Counter(bad.values())),
+        "examples":[{"symbol":k,"reason":v} for k,v in sorted(bad.items())[:12]],
+        "day_comparison_examples":details}
+    progress("MARKET_BJ_DAILY_ADMISSION="+json.dumps(report,ensure_ascii=False,sort_keys=True))
+    if symbols and (not ready or len(ready)/len(symbols)<1.-max_failure_fraction):
+        raise ValueError("BJ_DAILY_COVERAGE_BLOCK:"+json.dumps(report,ensure_ascii=False,sort_keys=True))
+    return ready,bad
+
+
+def verify_daily_symbol_partition(reference, accepted_symbols, quarantined, rows):
+    """Exact TDX DAY universe partition, not an inferred exchange-wide list.
+    A stock may be explicitly quarantined, never silently dropped or duplicated.
+    """
+    expected=set(reference)
+    accepted=list(accepted_symbols)
+    admitted=set(accepted)
+    if (not isinstance(quarantined,dict) or len(admitted)!=len(accepted)
+            or admitted & set(quarantined)
+            or admitted | set(quarantined)!=expected
+            or rows!=241*len(admitted)):
+        raise ValueError("DAILY_EXPECTED_ACCEPTED_QUARANTINED_KEY_PARTITION_MISMATCH")
+    return {"expected":len(expected),"accepted":len(admitted),
+            "quarantine":len(quarantined),
+            "accepted_symbol_sha256":P.sha_bytes(P.canonical(sorted(admitted))),
+            "expected_symbol_sha256":P.sha_bytes(P.canonical(sorted(expected)))}
 
 
 def stage_day(root, day, reference, calib, sources_config, *,
@@ -360,30 +506,75 @@ def stage_day(root, day, reference, calib, sources_config, *,
         meta = S._json(receipt)
         if (meta.get("format") != FORMAT or meta.get("date") != day.isoformat()
                 or meta.get("minute_grid_contract") != S.PAID_241_CONTRACT
-                or meta.get("sha256") != L.hash_file(output)):
+                or meta.get("sha256") != L.hash_file(output)
+                or meta.get("expected_stock_days") != len(reference)
+                or (any(s.startswith("BJ") for s in reference)
+                    and (meta.get("expected_stockdays_by_market") !=
+                        dict(Counter(s[:2] for s in reference))
+                         or meta.get("bj_daily_unit_evidence")!=BJ_DAILY_UNIT_EVIDENCE
+                         or meta.get("bj_daily_gate")!=BJ_DAILY_GATE))):
             raise ValueError("Saved daily candidate SHA changed")
+        import pyarrow.compute as pc
+        counts=pc.value_counts(pq.read_table(output,columns=["symbol"])["symbol"]).to_pylist()
+        if any(item["counts"]!=241 for item in counts):
+            raise ValueError("SAVED_DAILY_SYMBOL_ROW_COUNT_MISMATCH")
+        partition=verify_daily_symbol_partition(reference,[item["values"] for item in counts],
+                                                meta["quarantined"],meta["rows"])
+        if (meta.get("stock_days_accepted")!=partition["accepted"]
+                or meta.get("exact_symbol_partition",partition)!=partition):
+            raise ValueError("SAVED_DAILY_SYMBOL_PARTITION_RECEIPT_MISMATCH")
+        progress("MARKET_DAILY_SYMBOL_PARTITION="+json.dumps(partition,sort_keys=True))
         return output, meta
     scratch = folder / (day.isoformat() + ".parquet.part")
     if scratch.exists() or scratch.is_symlink():
         raise ValueError("Interrupted daily stage; inspect temporary source first")
     codes = sorted(reference)
-    bad = {}
+    bj_gate=None
+    if any(symbol.startswith("BJ") for symbol in codes):
+        import paid241_bj_calibration as BJ
+        context,seal=BJ.load(root,Path(workspace).parent/"qmt_backtest_bulk")
+        gate=context["categories"]["BJ"]["gate"]
+        if (gate["offset_ms"]!=0 or gate["amount"]["factor"]!=1.0
+                or seal!="79ab127bcce0c2173cec17f4e2d6e67710a8c62a8507b3a044c58608acaf98b2"):
+            raise ValueError("BJ_DAILY_LEGACY_TIME_AMOUNT_REFERENCE_CHANGED")
+        # Do not reuse a legacy-minute volume ratio as an independent DAY
+        # unit conversion. The normal admission gate checks every scaled
+        # stock-day's actual DAY volume, amount and OHLC.
+        bj_gate=dict(BJ_DAILY_GATE)
+        progress("MARKET_DAILY_BJ_CALIBRATION="+seal)
+        progress("MARKET_DAILY_BJ_UNIT_POLICY="+json.dumps({
+            "legacy_minute_volume_factor":gate["volume"]["factor"],
+            "daily_gate":bj_gate,"evidence":BJ_DAILY_UNIT_EVIDENCE},sort_keys=True))
+    day_advisories=[]
+    bj_ready,bad=_bj_daily_candidates(xtdata,day,reference,calib,bj_gate,
+        sources_config.get("max_failure_fraction",.02),day_advisories,progress) if bj_gate else ({},{})
     valid = 0
+    accepted_symbols=[]
     selected_samples = {}
     quote_advisory_stock_days = 0
     quote_advisory_buckets = Counter()
     quote_advisory_examples = []
     import random
     target_count = int(sources_config.get("sample_stocks", 8))
+    # Existing cross-source minute adapters have SH/SZ-only coverage.
+    # BJ is independently checked against TDX DAY and its sealed unit anchor.
+    sample_codes=[c for c in codes if not c.startswith("BJ")]
     sample = set(random.Random(day.isoformat()).sample(
-        codes, min(target_count, len(codes)))) if codes else set()
+        sample_codes, min(target_count, len(sample_codes)))) if sample_codes else set()
     try:
         with pq.ParquetWriter(scratch, P.PRIVATE_SCHEMA, compression="zstd") as writer:
             for i, symbol in enumerate(codes, 1):
-                code = normalize_code(symbol)
+                code = symbol[2:]+".BJ" if symbol.startswith("BJ") else normalize_code(symbol)
                 try:
-                    raw = fetch_one(xtdata, code, day)
-                    ready = normal_qmt_day(raw, code, day, reference[symbol], calib)
+                    if symbol.startswith("BJ"):
+                        if symbol not in bj_ready:
+                            continue
+                        ready=bj_ready.pop(symbol)
+                    else:
+                        raw = fetch_one(xtdata, code, day)
+                        ready = normal_qmt_day(raw, code, day, reference[symbol], calib,
+                                   bj_gate=bj_gate,allow_zero_turnover_quote_only=True,
+                                   day_advisory=day_advisories)
                     advisory = quote_only_bucket_advisories(ready.to_pylist())
                     if advisory:
                         quote_advisory_stock_days += 1
@@ -393,6 +584,7 @@ def stage_day(root, day, reference, calib, sources_config, *,
                                 {"symbol": symbol, "buckets": advisory})
                     writer.write_table(ready, row_group_size=241)
                     valid += 1
+                    accepted_symbols.append(symbol)
                     if symbol in sample:
                         selected_samples[symbol] = ready.to_pylist()
                 except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
@@ -401,10 +593,18 @@ def stage_day(root, day, reference, calib, sources_config, *,
                     progress("MARKET_DAILY_QMT_PROGRESS=" + str(day) + " " +
                              str(i) + "/" + str(len(codes)) +
                              " valid=" + str(valid))
+        if bad:
+            progress("MARKET_DAILY_REJECTIONS="+json.dumps({"day":str(day),
+                "markets":dict(Counter(s[:2] for s in bad)),
+                "reason_counts":dict(Counter(bad.values())),
+                "examples":dict(list(sorted(bad.items()))[:20])},
+                ensure_ascii=False,sort_keys=True))
         if (valid == 0 or valid / len(codes) <
                 (1. - sources_config.get("max_failure_fraction", .02))):
             raise ValueError("Too many missing/incompatible QMT stocks: " +
                              str(len(bad)) + "/" + str(len(codes)))
+        partition=verify_daily_symbol_partition(reference,accepted_symbols,bad,valid*241)
+        progress("MARKET_DAILY_SYMBOL_PARTITION="+json.dumps(partition,sort_keys=True))
         check = X.sample_check(day, selected_samples,
                                sources_config["minute_cross_checks"], progress=progress)
         # Tencent m1 has documented exchange-specific per-minute
@@ -443,12 +643,18 @@ def stage_day(root, day, reference, calib, sources_config, *,
                "minute_grid_contract": S.PAID_241_CONTRACT,
                "sha256": L.hash_file(output), "rows": valid * 241,
                "stock_days_accepted": valid, "expected_stock_days": len(codes),
+               "exact_symbol_partition":partition,
                "quarantined": bad, "source_family": "QMT_AND_TDX_OFFICIAL_DAY",
                "quote_only_bucket_advisories": {
                    "stock_days": quote_advisory_stock_days,
                    "bucket_counts": dict(sorted(quote_advisory_buckets.items())),
                    "examples": quote_advisory_examples,
                    "not_independent_evidence_of_corruption": True},
+               "day_zero_turnover_quote_only_advisories":day_advisories,
+               "bj_daily_gate":bj_gate,
+               "bj_daily_unit_evidence":BJ_DAILY_UNIT_EVIDENCE if bj_gate else None,
+               "expected_stockdays_by_market":dict(Counter(c[:2] for c in codes)),
+               "quarantined_stockdays_by_market":dict(Counter(c[:2] for c in bad)),
                "sampled_minute_sources": check, "production_merge_authorized": False}
         S._save(receipt, doc)
         progress("MARKET_DAILY_STAGED=" + json.dumps(
@@ -584,10 +790,17 @@ def update(root, *, mode="auto", apply=True, requested_date=None,
             paid = Path(provider["paid_source_path"])
             if paid.is_symlink() or not paid.is_file() or L.hash_file(paid) != provider.get("paid_source_sha256"):
                 raise ValueError("Purchased calibration source changed; refusing daily QMT write")
-        for n in range((end - begin).days + 1):
-            day = begin + timedelta(days=n)
-            if day.weekday() >= 5:
-                continue
+        # Never advance the ledger past an earlier real trading day whose
+        # source is missing. Reuse the same verified exchange calendar as
+        # the existing eight-period orchestrator.
+        if apply:
+            from market_all_cycles import verified_qmt_trading_calendar
+            trading_days=sorted(d for d in verified_qmt_trading_calendar(end)
+                                if begin<=d<=end)
+        else:
+            trading_days=[begin+timedelta(days=n) for n in range((end-begin).days+1)
+                          if (begin+timedelta(days=n)).weekday()<5]
+        for day in trading_days:
             # Existing TDX DAY download, accepted Parquet source and local
             # monthly day materialization are reused, never reimplemented.
             current_month = state["periods"]["1min"].get(day.strftime("%Y-%m"))
@@ -602,10 +815,12 @@ def update(root, *, mode="auto", apply=True, requested_date=None,
                 reference = _reference_for_day(root, day)
             if not reference:
                 progress("MARKET_DAILY_NO_OFFICIAL_DAY=" + day.isoformat())
+                if apply:
+                    raise ValueError("MISSING_OFFICIAL_DAY_BLOCKS_LATER_TRADING_DATES:"+day.isoformat())
                 continue
             if not apply:
                 logs.append({"date": str(day), "status": "DRY_RUN",
-                             "official_sh_sz_stocks": len(reference)})
+                             "official_sh_sz_bj_stocks": len(reference)})
                 continue
             src, doc = stage_day(root, day, reference, calibration, cfg,
                                  progress=progress)

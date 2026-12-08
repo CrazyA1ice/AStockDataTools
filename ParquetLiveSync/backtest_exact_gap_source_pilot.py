@@ -189,7 +189,7 @@ def interrupted_minute_jobs(jobs,attempts,reviews,month):
     return [k for k in rank(jobs,attempts) if k[0]==month and k in attempts and k not in reviews]
 
 def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,minute_month=None,
-        interrupted_only=False,checkpoint_minutes=False):
+        interrupted_only=False,checkpoint_minutes=False,priority_day_queue=False):
     dj,dr,mj,mr=plan(work)
     da,ma=attempted(work,"day",dj),attempted(work,"minute",mj)
     reviewed_m=reviewed_minute_jobs(work,mj,mr)
@@ -208,6 +208,15 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
     # retain wholly missing jobs in the plan, not as certified nontrading.
     eligible=[k for k in dkeys if len(dr[k[0]]["calendar"])-len(dj[k])>=5]
     chosen_d=(eligible+[k for k in dkeys if k not in eligible])[:day_limit]
+    day_targets={}
+    if priority_day_queue:
+        require(day_limit>0 and minute_limit==0 and not interrupted_only and not checkpoint_minutes,"PRIORITY_DAY_ONLY")
+        import backtest_day_gap_queue as Q
+        queue=Q.build(dr,da)
+        selected=queue["priority_jobs"][:day_limit]
+        chosen_d=[(j["year"],j["symbol"]) for j in selected]
+        day_targets={(j["year"],j["symbol"]):{date.fromisoformat(d) for d in j["target_dates"]} for j in selected}
+        require(all(v and v<=dj[k] for k,v in day_targets.items()),"PRIORITY_DAY_SCOPE")
     # The initial mixed-market pilot passed. Exhaust remaining SH/SZ
     # exceptions first, then use the available slots for BJ history.
     chosen_m=mkeys[:minute_limit]
@@ -221,7 +230,8 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
              "minute_jobs_eligible_in_scope":len(mkeys),
              "day_jobs_previously_attempted":len(da),"minute_jobs_previously_attempted":len(ma),
              "minute_jobs_previously_reviewed":len(reviewed_m),
-             "chosen_day_jobs":[[y,s,len(dj[(y,s)])] for y,s in chosen_d],
+             "priority_day_queue":priority_day_queue,
+             "chosen_day_jobs":[[y,s,len(day_targets.get((y,s),dj[(y,s)]))] for y,s in chosen_d],
              "chosen_minute_jobs":[[m,s,len(mj[(m,s)])] for m,s in chosen_m],
              "formal_market_files_written":False,"download_calls":0}
     print("EXACT_GAP_PLAN="+json.dumps(summary,sort_keys=True),flush=True)
@@ -275,7 +285,8 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
         start,end=date(y,1,1),date(y,12,31)
         calendar=set(H.Q.read_calendar_before_download(xtdata,start,end))
         for s in sorted(syms):
-            gaps=dj[(year,s)]
+            gaps=day_targets.get((year,s),dj[(year,s)])
+            progress("DAY_JOB_START",year=year,symbol=s,days=len(gaps))
             require(gaps<=calendar and not gaps.intersection(original[s]),"STALE_OR_OFF_CALENDAR_GAP")
             rec={"year":y,"symbol":s,"target_days":len(gaps),"formal_control_days":len(original[s]),
                  "download_attempted":False,"formal_day_sha256":digest}
@@ -288,7 +299,9 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
                                                   for d in set(raw)&set(original[s]))
                 if remaining and any(d not in raw for d in gaps) and not attempt_path(work,"day",year,s).exists():
                     remaining-=1;summary["download_calls"]+=1;rec["download_attempted"]=True
+                    progress("DAY_QMT_DOWNLOAD_BEGIN",year=year,symbol=s)
                     download(xtdata,work,"day",year,s,start,end)
+                    progress("DAY_QMT_DOWNLOAD_END",year=year,symbol=s)
                     raw=read()
                 gate=H.calibrate(original[s],raw)
                 rec.update(raw_rows=len(raw),positive_controls=sum(H.valid(raw[d]) and H.valid(original[s][d])
@@ -416,12 +429,13 @@ def main():
     p.add_argument("--minute-month",choices=("2026-10","2026-11"))
     p.add_argument("--interrupted-only",action="store_true")
     p.add_argument("--checkpoint-minutes",action="store_true")
+    p.add_argument("--priority-day-queue",action="store_true")
     p.add_argument("--download-budget",type=int,default=0)
     a=p.parse_args()
     require(0<=a.day_jobs<=10 and 0<=a.minute_jobs<=30 and 0<=a.download_budget<=30,"BOUNDED_PILOT")
     require(not a.download_budget or a.probe,"DOWNLOAD_REQUIRES_PROBE")
     kwargs=dict(day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe,minute_month=a.minute_month,
-                interrupted_only=a.interrupted_only,checkpoint_minutes=a.checkpoint_minutes)
+                interrupted_only=a.interrupted_only,checkpoint_minutes=a.checkpoint_minutes,priority_day_queue=a.priority_day_queue)
     require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")
     if a.probe:
         import live_sync as LIVE

@@ -46,22 +46,39 @@ OCT_REPAIR_SOURCE_SHA = "f774b5f9c20086a949cf4271c5417229dc02a03ca3eaab91a147c00
 OCT_PRE_REPAIR_SHA = "ca56f61861136577c18de7ad8ad2caa0c32d8f2bf171c08fe7d049bd980e3b48"
 
 
+# One owner-verified append to the sealed October mixed-grid month.
+# This is not a general exception to the strict 241-row ingestion contract.
+OCT_EXACT_APPEND_BASE_SHA = "f277514b55f307963d4fb4c4d45d73f9447f3cfcb9d31274a7558ed5459b5c5d"
+OCT_EXACT_APPEND_NEW_SHA = "f6c2a900ac9938645dc4669f663f1f0427b2bcb55822023678e689f35b117348"
+OCT_EXACT_APPEND_PATCH_SHA = "cbce0de1994d94bc7d99d2c5b7ed3db65eee617d55e02611e19c999ba0da8bc5"
+OCT_EXACT_APPEND_STOCKDAYS = 4163
+
 def accepted_historical_contract(month, entry):
-    """Only the exact five known immutable October exceptions are allowed.
-    New ingests still must use the strict 241 contract; no generic 240 fallback.
-    """
+    """Admit the original October seal or its one exact pinned append."""
     if not isinstance(entry, dict):
         return False
     if entry.get("minute_grid_contract") == PAID_241_CONTRACT:
         return True
-    return (month == "2026-10"
+    if not (month == "2026-10"
             and entry.get("minute_grid_contract") == PAID_241_OCT_EXCEPTION_CONTRACT
             and entry.get("legacy_240_exceptions") == [list(k) for k in OCT_LEGACY_EXCEPTIONS]
-            and entry.get("native_241_stockdays") == 89975
-            and entry.get("rows") == 21685175
             and entry.get("previous_sha256") == OCT_PRE_REPAIR_SHA
-            and "PAID241_REPAIR:"+OCT_REPAIR_SOURCE_SHA in entry.get("sources", []))
-
+            and "PAID241_REPAIR:"+OCT_REPAIR_SOURCE_SHA in entry.get("sources", [])):
+        return False
+    if "october_exact_append" not in entry:
+        return (entry.get("native_241_stockdays") == 89975
+                and entry.get("rows") == 21685175)
+    proof=entry["october_exact_append"]
+    return (isinstance(proof,dict)
+            and proof.get("format")=="october_exact_append_v1"
+            and proof.get("base_sha256")==OCT_EXACT_APPEND_BASE_SHA
+            and proof.get("new_sha256")==entry.get("sha256")==OCT_EXACT_APPEND_NEW_SHA
+            and proof.get("patch_receipt_sha256")==OCT_EXACT_APPEND_PATCH_SHA
+            and proof.get("stockdays")==OCT_EXACT_APPEND_STOCKDAYS
+            and isinstance(proof.get("backup"),str) and bool(proof["backup"])
+            and "EXACT_GAP_APPEND:"+OCT_EXACT_APPEND_PATCH_SHA in entry.get("sources",[])
+            and entry.get("native_241_stockdays")==89975+OCT_EXACT_APPEND_STOCKDAYS
+            and entry.get("rows")==21685175+241*OCT_EXACT_APPEND_STOCKDAYS)
 
 
 def _json(path):

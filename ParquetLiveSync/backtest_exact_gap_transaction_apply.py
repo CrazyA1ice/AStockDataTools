@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Commit an explicitly SHA-pinned, prepared November append transaction.
+"""Commit an explicitly SHA-pinned, prepared November or pinned October append transaction.
 
 Caller must disable the single Windows task and stop external readers.
 No QMT calls, no new candidate construction. SHA-bound per-file atomic
@@ -22,6 +22,8 @@ JOURNAL_SHA="f870ea17d458f6ba83190fb25791c62a1a27bae9e48cb61805d41077a1a2bb26"
 PATCH_SHA="9696778a32116d416764115521480097c9cf51f185d6ffbdc3eb3008726fcab6"
 DAY_SHA="eb8bbcf7d465831ea363ce91be8385c4c7c1d6d54c7f883d2beea4bfa84a0545"
 STOCKDAYS=541
+OCT_JOURNAL_SHA="cbd97bd42961c6c268ab4f01124883e54a5df93b3f8ae24b6a8e34bde7dc598b"
+OCT_TRANSACTION_FOLDER="exact-append-transaction-20261208-120430-784045"
 TASK="AStockDataTools-ParquetLiveSync"
 PATCH_FOLDER="exact-five-period-patch-20261207-195835-234220"
 TRANSACTION_FOLDER="exact-append-transaction-20261207-205350-756520"
@@ -106,9 +108,15 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
     pp=patch_dir/"receipt.json"
     patch_sha=sha(pp)
     P.require(doc.get("patch_receipt_sha256")==patch_sha,"PATCH_RECEIPT_CHANGED")
-    m,keys=T.validate_scope(P.load(pp))
+    month=doc.get("month")
+    P.require(month in (T.MONTH,T.OCT),"OWNER_JOURNAL_MONTH")
+    m,keys=T.validate_scope(P.load(pp),month)
+    if month==T.OCT:
+        P.require(journal_sha==OCT_JOURNAL_SHA and folder.name==OCT_TRANSACTION_FOLDER
+                  and patch_dir.name==T.OCT_PATCH_FOLDER,"OCTOBER_OWNER_PIN")
+        T.validate_october(m,keys)
     stockdays=len(keys);day_sha=doc.get("day_sha256")
-    P.require(doc.get("format")==T.FORMAT and doc.get("month")==T.MONTH
+    P.require(doc.get("format")==T.FORMAT and doc.get("month")==month
               and doc.get("status")=="PREPARED_NOT_APPLIED"
               and doc.get("formal_market_files_written") is False
               and doc.get("stockdays")==stockdays and day_sha==m["day_sha256"],"OWNER_JOURNAL_SCOPE")
@@ -129,30 +137,40 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     workspace=work.parent/"market_update"
     doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
     P.require(doc["root"]==str(base.resolve()),"OWNER_JOURNAL_ROOT")
-    targets={p:M.month_path(base,p,T.MONTH) for p in T.PERIOD_COUNTS}
-    for p in D.PERIODS: targets["tx_"+p]=F.txpath(workspace,p,T.MONTH)
+    month=doc["month"]
+    targets={p:M.month_path(base,p,month) for p in T.PERIOD_COUNTS}
+    for p in D.PERIODS: targets["tx_"+p]=F.txpath(workspace,p,month)
     targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
     def guard():
         if apply: task_disabled()
         P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
     guard()
-    P.require(sha(M.month_path(base,"day",T.MONTH))==day_sha,"INDEPENDENT_DAY_CHANGED")
+    P.require(sha(M.month_path(base,"day",month))==day_sha,"INDEPENDENT_DAY_CHANGED")
     states=preflight(targets,folder,doc["entries"])
+    if month==T.OCT:
+        staged=S._json(folder/"minute_ledger.json")["periods"]["1min"][month]
+        P.require(S.accepted_historical_contract(month,staged)
+                  and staged["sha256"]==doc["entries"]["1min"]["new"],"OCTOBER_STAGED_CONTRACT")
+        # A detached worktree is not the scheduled runner. Require the exact
+        # production module bytes before any October swap.
+        production=work.parent.parent/"market_month_storage.py"
+        P.require(sha(production)==sha(Path(S.__file__)),"OCTOBER_PRODUCTION_GUARD_NOT_DEPLOYED")
     if not apply:
         result={"status":"EXACT_APPEND_PREFLIGHT_PASS","states":states,"stockdays":stockdays,
                 "formal_market_files_written":False}
         print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
         return result
     swap(targets,folder,doc["entries"],guard,lambda x:print(x,flush=True))
-    P.require(sha(M.month_path(base,"day",T.MONTH))==day_sha,"INDEPENDENT_DAY_CHANGED")
+    P.require(sha(M.month_path(base,"day",month))==day_sha,"INDEPENDENT_DAY_CHANGED")
     ledger=S.state_for(root,workspace=workspace)
     derived=D._ledger(root,workspace)
-    entry=ledger["periods"]["1min"][T.MONTH]
+    entry=ledger["periods"]["1min"][month]
     P.require(entry["sha256"]==doc["entries"]["1min"]["new"]
               and entry["rows"]==doc["counts"]["1min"]["total_rows"]
               and "EXACT_GAP_APPEND:"+patch_sha in entry["sources"],"FINAL_MINUTE_LEDGER")
+    P.require(S.accepted_historical_contract(month,entry),"FINAL_HISTORICAL_CONTRACT")
     for p in D.PERIODS:
-        e=derived["months"][p][T.MONTH]
+        e=derived["months"][p][month]
         P.require(e["sha256"]==doc["entries"][p]["new"] and e["source_month_sha256"]==entry["sha256"],"FINAL_DERIVED_LEDGER:"+p)
     result={"format":T.FORMAT,"status":"EXACT_FIVE_PERIOD_APPEND_COMMITTED",
             "journal_sha256":journal_sha,"stockdays":stockdays,

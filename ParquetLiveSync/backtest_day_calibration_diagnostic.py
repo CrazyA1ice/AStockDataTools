@@ -58,6 +58,7 @@ def run(root,work):
     jobs,reports,_,_=P.plan(work)
     seen=B.existing_receipts(work,jobs,reports)
     queue=Q.build(reports,set())
+    deferred=B.interrupted_jobs(work,jobs,reports,seen)
     base=H.L.storage_root(root)
     failures=[];hashes={}
     for year,doc in sorted(reports.items()):
@@ -88,7 +89,9 @@ def run(root,work):
              "failed_jobs":len(failures),"failed_target_keys":sum(x["target_days"] for x in failures),
              "reasons":dict(Counter(reason for x in failures for reason in x["reasons"])),
              "queue_by_year":queue_summary(queue,seen),
-             "remaining_query_jobs":len(B.batch_choose(queue,seen,len(queue["jobs"]))),
+             "remaining_query_jobs":len(B.batch_choose(queue,seen,len(queue["jobs"]),deferred=deferred)),
+             "interrupted_query_jobs":sorted(deferred),
+             "interrupted_query_keys":sum(len(jobs[k]) for k in deferred),
              "formal_market_files_written":False,"provider_queries":0,"qmt_download_calls":0}
     H.S._save(work/"day-calibration-diagnostic.json",{"summary":summary,"failures":failures,"annual_day_sha256":hashes})
     print("DAY_CALIBRATION_DIAGNOSTIC="+json.dumps(summary,sort_keys=True),flush=True)

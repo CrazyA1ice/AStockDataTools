@@ -184,13 +184,23 @@ def select_minute_jobs(jobs,attempts,reviews,*,download_budget,month=None):
     return [k for k in keys if (month is None or k[0]==month)
             and (not download_budget or (k not in attempts and k not in reviews))]
 
-def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,minute_month=None):
+def interrupted_minute_jobs(jobs,attempts,reviews,month):
+    """Intent exists but no complete receipt: cache-only, never redownload."""
+    return [k for k in rank(jobs,attempts) if k[0]==month and k in attempts and k not in reviews]
+
+def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,minute_month=None,
+        interrupted_only=False,checkpoint_minutes=False):
     dj,dr,mj,mr=plan(work)
     da,ma=attempted(work,"day",dj),attempted(work,"minute",mj)
     reviewed_m=reviewed_minute_jobs(work,mj,mr)
     dkeys=rank(dj,da)
     # Prioritize the nine SH/SZ gaps before the larger BJ backlog.
     mkeys=select_minute_jobs(mj,ma,reviewed_m,download_budget=download_budget,month=minute_month)
+    if interrupted_only:
+        require(day_limit==0 and download_budget==0 and minute_month is not None,"INTERRUPTED_CACHE_ONLY")
+        mkeys=interrupted_minute_jobs(mj,ma,reviewed_m,minute_month)
+    if checkpoint_minutes:
+        require(day_limit==0,"CHECKPOINT_MINUTE_ONLY")
     if download_budget:
         dkeys=[k for k in dkeys if k not in da]
     # A wholly missing stock-year has no same-year calibration controls.
@@ -206,6 +216,8 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
              "day_keys":sum(map(len,dj.values())),"minute_keys":sum(map(len,mj.values())),
              "day_jobs_total":len(dj),"minute_jobs_total":len(mj),
              "minute_month_scope":minute_month,
+             "interrupted_cache_only":interrupted_only,
+             "checkpoint_minutes":checkpoint_minutes,
              "minute_jobs_eligible_in_scope":len(mkeys),
              "day_jobs_previously_attempted":len(da),"minute_jobs_previously_attempted":len(ma),
              "minute_jobs_previously_reviewed":len(reviewed_m),
@@ -226,6 +238,26 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
     out.mkdir()
     remaining=download_budget
     day_results=[]; minute_results=[]; candidates=[]; minute_candidates=[]
+    checkpoint_stockdays=0
+    checkpoint_count=0
+    def progress(stage,**kw):
+        print("EXACT_GAP_PROGRESS="+json.dumps({"stage":stage,**kw},sort_keys=True),flush=True)
+    def checkpoint(rec,rows):
+        # A completed job receipt becomes independently recoverable even if
+        # a later native call blocks. Publish receipt only after candidate.
+        folder=work/(out.name+"-job-"+str(checkpoint_count+1).zfill(3))
+        folder.mkdir()
+        small={"format":"exact_gap_source_pilot_v1","formal_market_files_written":False,
+               "minute_private_stockdays":len(rows)//241,"day_private_candidates":0,
+               "download_calls":int(rec["download_attempted"]),"run_dir":str(folder)}
+        require(len(rows)%241==0,"CHECKPOINT_ROW_COUNT")
+        if rows:
+            candidate=folder/"1min-candidates.parquet"
+            pq.write_table(pa.Table.from_pylist(rows,schema=H.S.SCHEMA),candidate,compression="zstd")
+            small["1min_private_candidate_sha256"]=H.L.hash_file(candidate)
+        H.S._save(folder/"receipt.json",{"summary":small,"day":[],"minute":[rec]})
+        return small["minute_private_stockdays"]
+    progress("QMT_IMPORTED")
     # Read only selected annual files, not all 15 years. Bind to existing
     # exact reports; if source changed do not trust stale gap keys.
     for year in sorted({y for y,s in chosen_d},reverse=True):
@@ -294,6 +326,7 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
     # Existing independent DAY is the only admission reference; no daily
     # bar manufactured from the recovered minute candidate.
     for month in sorted({m for m,s in chosen_m}):
+        progress("READ_FORMAL_REFERENCES",month=month)
         refs,day_hash=M.day_rows(base,month)
         require(day_hash==mr["day_sha256"][month],"STALE_MINUTE_DAY_REFERENCE")
         p=M.month_path(base,"1min",month)
@@ -304,6 +337,8 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
         require(not any(existing.values()),"TARGET_MINUTE_KEY_ALREADY_PRESENT")
         for m,s in (k for k in chosen_m if k[0]==month):
             gaps=sorted(mj[(m,s)])
+            progress("JOB_START",month=m,symbol=s,days=len(gaps))
+            job_candidates=[]
             rec={"month":m,"symbol":s,"target_days":len(gaps),"download_attempted":False,
                  "formal_day_sha256":day_hash,"formal_minute_sha256":digest}
             before={};errors={}
@@ -313,14 +348,18 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
                 except Exception as exc:
                     errors[d]=type(exc).__name__+":"+str(exc)[:200]
                     return None
+            progress("CACHE_READ_BEFORE",month=m,symbol=s)
             for d in gaps:before[d]=get(d)
             rec["before_full_native_days"]=sum(r is not None for r in before.values())
             if remaining and any(r is None for r in before.values()) and not attempt_path(work,"minute",m,s).exists():
                 remaining-=1;summary["download_calls"]+=1;rec["download_attempted"]=True
                 try:
+                    progress("QMT_DOWNLOAD_BEGIN",month=m,symbol=s)
                     download(xtdata,work,"minute",m,s,gaps[0],gaps[-1])
+                    progress("QMT_DOWNLOAD_END",month=m,symbol=s)
                 except Exception as exc:
                     rec["download_error"]=str(exc)[:300]
+                progress("CACHE_READ_AFTER",month=m,symbol=s)
                 for d in gaps:
                     if before[d] is None:before[d]=get(d)
             records=[]
@@ -335,7 +374,7 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
                               bj_gate=U.BJ_DAILY_GATE if s.startswith("BJ") else None,
                               allow_zero_turnover_quote_only=False)
                         require(table.num_rows==241,"NOT_241")
-                        minute_candidates.extend(table.to_pylist())
+                        job_candidates.extend(table.to_pylist())
                         status="VERIFIED_PRIVATE_241"
                     except Exception as exc:
                         status="UNRESOLVED:"+str(exc)[:220]
@@ -344,7 +383,12 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
                 rec["error"]=str(exc)[:300]
             rec["records"]=records
             rec["classes"]=dict(Counter(r["classification"] for r in records))
-            minute_results.append(rec)
+            if checkpoint_minutes:
+                checkpoint_stockdays+=checkpoint(rec,job_candidates)
+                checkpoint_count+=1
+            else:
+                minute_candidates.extend(job_candidates)
+                minute_results.append(rec)
             print("EXACT_GAP_MINUTE_PROBE="+json.dumps({k:v for k,v in rec.items() if k!="records"},sort_keys=True),flush=True)
         require(H.L.hash_file(p)==digest and H.L.hash_file(M.month_path(base,"day",month))==day_hash,"MINUTE_OR_DAY_CHANGED")
     for name,rows in (("day",candidates),("1min",minute_candidates)):
@@ -352,9 +396,13 @@ def run(root,work,*,day_limit=3,minute_limit=3,download_budget=0,probe=False,min
             p=out/(name+"-candidates.parquet")
             pq.write_table(pa.Table.from_pylist(rows,schema=H.S.SCHEMA),p,compression="zstd")
             summary[name+"_private_candidate_sha256"]=H.L.hash_file(p)
-    summary.update(day_private_candidates=len(candidates),minute_private_stockdays=len(minute_candidates)//241,
+    summary.update(day_private_candidates=len(candidates),minute_private_stockdays=len(minute_candidates)//241+checkpoint_stockdays,
+                   checkpointed_minute_jobs=checkpoint_count,
                    run_dir=str(out),formal_market_files_written=False)
-    H.S._save(out/"receipt.json",{"summary":summary,"day":day_results,"minute":minute_results})
+    if checkpoint_minutes:
+        H.S._save(out/"batch-summary.json",summary)
+    else:
+        H.S._save(out/"receipt.json",{"summary":summary,"day":day_results,"minute":minute_results})
     print("EXACT_GAP_SOURCE_RESULT="+json.dumps(summary,sort_keys=True),flush=True)
     return summary
 
@@ -366,11 +414,14 @@ def main():
     p.add_argument("--day-jobs",type=int,default=3)
     p.add_argument("--minute-jobs",type=int,default=3)
     p.add_argument("--minute-month",choices=("2026-10","2026-11"))
+    p.add_argument("--interrupted-only",action="store_true")
+    p.add_argument("--checkpoint-minutes",action="store_true")
     p.add_argument("--download-budget",type=int,default=0)
     a=p.parse_args()
     require(0<=a.day_jobs<=10 and 0<=a.minute_jobs<=30 and 0<=a.download_budget<=30,"BOUNDED_PILOT")
     require(not a.download_budget or a.probe,"DOWNLOAD_REQUIRES_PROBE")
-    kwargs=dict(day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe,minute_month=a.minute_month)
+    kwargs=dict(day_limit=a.day_jobs,minute_limit=a.minute_jobs,download_budget=a.download_budget,probe=a.probe,minute_month=a.minute_month,
+                interrupted_only=a.interrupted_only,checkpoint_minutes=a.checkpoint_minutes)
     require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")
     if a.probe:
         import live_sync as LIVE

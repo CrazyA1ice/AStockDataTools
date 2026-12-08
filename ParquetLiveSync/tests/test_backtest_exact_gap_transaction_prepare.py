@@ -45,6 +45,40 @@ class TransactionScopeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"PATCH_NOT_READY"):
             T.validate_scope(d)
 
+    def october(self):
+        d=self.doc()
+        keys=[["2026-10-14","BJ"+str(i).zfill(6)] for i in range(T.OCT_STOCKDAYS)]
+        m=d["months"][0]
+        m.update(month=T.OCT,stockdays=len(keys),keys=keys,day_sha256=T.OCT_DAY_SHA,
+                 formal_sha256=dict(T.OCT_FORMAL_SHA),
+                 patches={p:{"rows":n*len(keys),"sha256":T.OCT_PATCH_SHA[p]}
+                          for p,n in T.PERIOD_COUNTS.items()})
+        d["stockdays"]=len(keys)
+        return d
+
+    def test_october_explicit_pinned_scope(self):
+        m,keys=T.validate_scope(self.october(),T.OCT)
+        T.validate_october(m,keys)
+        self.assertEqual(T.OCT_BASE_ROWS+241*len(keys),22688458)
+        self.assertEqual(T.OCT_BASE_NATIVE+len(keys),94138)
+
+    def test_october_source_and_patch_drift_refused(self):
+        m,keys=T.validate_scope(self.october(),T.OCT)
+        m["day_sha256"]="unrelated"
+        with self.assertRaisesRegex(ValueError,"OCTOBER_PINNED_BASE"):
+            T.validate_october(m,keys)
+        m,keys=T.validate_scope(self.october(),T.OCT)
+        m["patches"]["1min"]["sha256"]="unrelated"
+        with self.assertRaisesRegex(ValueError,"OCTOBER_PINNED_PATCH"):
+            T.validate_october(m,keys)
+
+    def test_october_legacy_or_other_market_refused(self):
+        for bad in (("2026-10-08","BJ920088"),("2026-10-14","SZ301139")):
+            m,keys=T.validate_scope(self.october(),T.OCT)
+            keys.pop();keys.add(bad)
+            with self.assertRaisesRegex(ValueError,"OCTOBER_EXACT_SCOPE"):
+                T.validate_october(m,keys)
+
     def test_october_not_admitted(self):
         d=self.doc()
         d["months"][0]["month"]="2026-10"

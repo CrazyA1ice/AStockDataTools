@@ -34,7 +34,7 @@ def build(reports,attempts):
                           not any(x["classification"]!=x["original_classification"] for x in security["records"]),
                           "DAY_QUEUE_CONFLICTING_NOTICE")
                 for r in security["records"]:
-                    if r["classification"] in ("DELISTED_EXCHANGE_NOTICE","SUSPENDED_EXCHANGE_ISSUER_NOTICE") and r["classification"]!=r["original_classification"]:
+                    if r["classification"] in E.NONTRADING_CLASSES and r["classification"]!=r["original_classification"]:
                         confirmed[(r["symbol"],date.fromisoformat(r["day"]))]=r["classification"]
         yc=Counter()
         for s,by in sorted(grouped.items()):

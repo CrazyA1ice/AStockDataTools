@@ -49,6 +49,28 @@ class RebaseTests(unittest.TestCase):
         chain[1]["committed_keys"]=chain[0]["committed_keys"]
         with self.assertRaisesRegex(ValueError,"REBASE_CHAIN_KEYS"):R.P.rebase_chain(out["report"])
 
+    def test_independent_october_and_november_chains(self):
+        d=self.doc()
+        d["report"]["day_sha256"]["2026-10"]="oct-day"
+        d["report"]["minute_sha256"]["2026-10"]="oct-old"
+        d["records"].append({"day":"2026-10-14","symbol":"BJ920000",
+                             "classification":"ABSENT","rows":0,
+                             "formal_day_positive":True,"bj_history_window":True})
+        nov={("2026-11-25","BJ920000")}
+        octkeys={("2026-10-14","BJ920000")}
+        first=R.rebase(d,nov,"old","new","day")
+        out=R.rebase(first,octkeys,"oct-old","oct-new","oct-day",
+                     month="2026-10",journal_sha="oct-journal",patch_sha="oct-patch",
+                     transaction_folder="oct-tx",patch_folder="oct-patch-dir")
+        self.assertEqual(out["report"]["minute_sha256"],{"2026-11":"new","2026-10":"oct-new"})
+        self.assertEqual(R.P.rebase_removed_keys(out["report"],"2026-11","old"),nov)
+        self.assertEqual(R.P.rebase_removed_keys(out["report"],"2026-10","oct-old"),octkeys)
+        self.assertEqual(R.rebase(out,octkeys,"oct-old","oct-new","oct-day",
+                     month="2026-10",journal_sha="oct-journal",patch_sha="oct-patch",
+                     transaction_folder="oct-tx",patch_folder="oct-patch-dir"),out)
+        self.assertEqual(R.rebase(out,nov,"old","new","day"),out)
+        self.assertEqual(out["records"][1]["classification"],"ABSENT")
+
     def test_reject_unrelated_drift(self):
         with self.assertRaisesRegex(ValueError,"REBASE_SOURCE_DRIFT"):
             R.rebase(self.doc(),{("2026-11-25","BJ920000")},"other","new","day")

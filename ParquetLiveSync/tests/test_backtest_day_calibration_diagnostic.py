@@ -37,6 +37,19 @@ class CalibrationDiagnosticTests(unittest.TestCase):
         self.assertIn("AMOUNT_FACTOR_NO_MATCH",r["reasons"])
         self.assertEqual(r["price_mismatches"]["open"]["examples"][0]["day"],str(d))
 
+    def test_turnover_outlier_dates_preserve_strict_gate(self):
+        a,b=self.controls()
+        days=sorted(b)
+        b[days[0]]["volume"]=20000.
+        b[days[1]]["amount"]=200000.
+        r=D.explain(a,b,H)
+        self.assertIsNone(r["calibration"])
+        outliers=r["factor_one_turnover_outliers"]
+        self.assertEqual([x["day"] for x in outliers],[str(d) for d in days[:2]])
+        self.assertEqual(outliers[0]["fields"]["volume"]["formal_over_provider"],0.5)
+        self.assertEqual(outliers[1]["fields"]["amount"]["delta_formal_minus_provider"],-100000.)
+        self.assertTrue(all(x["ohlc_all_match"] for x in outliers))
+
     def test_insufficient_controls_and_queue_buckets(self):
         a,b=self.controls()
         b.pop(min(b))

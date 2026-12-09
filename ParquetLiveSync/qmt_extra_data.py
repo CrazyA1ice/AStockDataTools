@@ -829,12 +829,29 @@ def _fetch_adjustments(xt, extra, code, today, since, workspace,
     progress("MARKET_QMT_EXTRA_DIVIDEND_FACTORS_START=" + code)
     frame = xt.get_divid_factors(code)
     rows = dataframe_records(frame)
+    snapshot = None
     if not rows:
-        return {"rows": 0, "status": "NO_SOURCE_RECORDS"}
-    table = snapshot_table(today.isoformat(), code, "divid_factors", rows)
-    result = _snapshot_write(extra, "adjustments/" + code,
-                             today.isoformat(), table, workspace)
-    return {"rows": len(rows), "status": result["status"]}
+        item = {"rows": 0, "status": "NO_SOURCE_RECORDS"}
+    else:
+        table = snapshot_table(today.isoformat(), code, "divid_factors", rows)
+        result = _snapshot_write(extra, "adjustments/" + code,
+                                 today.isoformat(), table, workspace)
+        snapshot = _snapshot_path(extra, "adjustments/" + code,
+                                  today.isoformat(), table)
+        item = {"rows": len(rows), "status": result["status"]}
+    # Opt-in only after the owner has initialized the candidate overlay.
+    # Preserve successful raw snapshot collection even if the derived view
+    # encounters an error; report the overlay failure independently.
+    if (Path(workspace) / "adjustment-factor-overlay.json").exists():
+        try:
+            import qmt_adjustment_factor_overlay as F
+            overlay = F.refresh(extra, workspace, code, today, snapshot)
+        except Exception as exc:
+            overlay = {"status": "OVERLAY_REFRESH_FAILED", "symbol": code,
+                       "reason": type(exc).__name__ + ": " + str(exc)[:200]}
+        item["factor_overlay"] = overlay
+        progress("MARKET_QMT_FACTOR_OVERLAY=" + canonical_json(overlay))
+    return item
 
 
 def _fetch_sector_snapshot(xt, extra, today, workspace):
@@ -1099,6 +1116,16 @@ def run(root, *, xt, apply=False, today=None, since=SINCE,
                 "next_batch_required": bool(
                     [x for x in universe[key] if x > state["cursor"].get(key, "")])
             }
+            if key == "adjustments":
+                overlay_counts = {}
+                for completed in done:
+                    overlay = completed["result"].get("factor_overlay")
+                    if overlay is not None:
+                        status = overlay["status"]
+                        overlay_counts[status] = overlay_counts.get(status, 0) + 1
+                if overlay_counts:
+                    results[key]["factor_overlay_status_counts"] = overlay_counts
+                    results[key]["factor_overlay_coverage_certified"] = False
             if key == "financial":
                 results[key].update({
                     "symbols_deferred": len(deferred),

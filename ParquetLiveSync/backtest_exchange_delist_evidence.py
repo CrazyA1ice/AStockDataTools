@@ -79,12 +79,37 @@ def sse_schema(rows):
     return {"fields":dict(fields),"parse_reasons":dict(reasons),
             "examples":examples,"known_control_rows":control_rows}
 
+# The SSE company list field can reflect a later administrative event.
+# This exact exception is documented, not a general date tolerance.
+SSE_DOCUMENTED_CONTROL={
+    "symbol":"SH600190",
+    "termination_date":"2025-07-25",
+    "list_field_date":"2025-07-28",
+    "exit_registration_date":"2025-07-28",
+    "termination_notice":"https://www.sse.com.cn/disclosure/announcement/listing/stock/c/c_20250718_10785880.shtml",
+    "registration_notice":"https://www.nesc.cn/plat_files/upload/png_upload/20250807/202508071754544960221.pdf",
+}
+
 def controls(market,listed):
     known={s:doc["delisted_from"] for s,doc in E.EVIDENCE.items()
            if s.startswith(market) and doc.get("delisted_from")}
     results={s:{"expected":d,"actual":sorted({r["out"] for r in listed.get(s,[])})}
              for s,d in sorted(known.items())}
-    passed=bool(results) and all(r["actual"]==[r["expected"]] for r in results.values())
+    if market!="SH":
+        return bool(results) and all(r["actual"]==[r["expected"]] for r in results.values()),results
+    exact=0
+    for s,r in results.items():
+        if r["actual"]==[r["expected"]]:
+            r["control_class"]="EXACT_ANNOUNCEMENT_MATCH"
+            exact+=1
+        elif (s==SSE_DOCUMENTED_CONTROL["symbol"]
+              and r["expected"]==SSE_DOCUMENTED_CONTROL["termination_date"]
+              and r["actual"]==[SSE_DOCUMENTED_CONTROL["list_field_date"]]):
+            r["control_class"]="DOCUMENTED_NONTERMINATION_FIELD_DATE"
+            r["documented_events"]=dict(SSE_DOCUMENTED_CONTROL)
+        else:r["control_class"]="UNEXPLAINED_CONTROL_MISMATCH"
+    passed=exact>=3 and all(r["control_class"]!="UNEXPLAINED_CONTROL_MISMATCH"
+                            for r in results.values())
     return passed,results
 
 def review(metadata_review,metadata,listed,enabled):
@@ -97,7 +122,9 @@ def review(metadata_review,metadata,listed,enabled):
             else:
                 matches=listed.get(market,{}).get(s,[])
                 limits=S.boundaries(metadata.get(s,[]))
-                if not matches:status="EXCHANGE_LIST_NO_MATCH"
+                if market=="SH" and s==SSE_DOCUMENTED_CONTROL["symbol"]:
+                    status="SSE_DOCUMENTED_DATE_SEMANTICS_CONFLICT"
+                elif not matches:status="EXCHANGE_LIST_NO_MATCH"
                 elif len(matches)!=1 or not limits or limits[1] is None:status="EXCHANGE_IDENTITY_AMBIGUOUS"
                 else:
                     entry=matches[0];ipo,out=limits

@@ -37,11 +37,25 @@ def explain(original,traded,H):
         n=sum(x["mismatches"]==0 for x in items)
         if n!=1:reasons.append(name+("_FACTOR_AMBIGUOUS" if n>1 else "_FACTOR_NO_MATCH"))
     if len(offsets)!=1 or not 0<=offsets[0]<86400000:reasons.append("DAY_TIMESTAMP_OFFSET")
+    # Explicitly identify the factor-one outliers without excluding them.
+    turnover_outliers=[]
+    for d in common:
+        fields={}
+        for field,absolute in (("volume",100.),("amount",1000.)):
+            formal=float(original[d][field]);provider=float(traded[d][field])
+            if not H.close(formal,provider,.01,absolute):
+                fields[field]={"formal":formal,"provider":provider,
+                    "delta_formal_minus_provider":formal-provider,
+                    "formal_over_provider":formal/provider if provider else None}
+        if fields:
+            turnover_outliers.append({"day":str(d),"fields":fields,
+                "ohlc_all_match":all(H.close(original[d][k],traded[d][k],.001,.015)
+                                    for k in ("open","high","low","close"))})
     gate=H.calibrate(original,traded)
     P.require((gate is None)==bool(reasons),"CALIBRATION_DIAGNOSTIC_DISAGREES")
     return {"positive_anchors":len(common),"reasons":reasons,"price_mismatches":price,
             "volume_factors":volume,"amount_factors":amount,"day_offsets_ms":offsets,
-            "calibration":gate}
+            "calibration":gate,"factor_one_turnover_outliers":turnover_outliers}
 
 def queue_summary(queue,reviewed):
     counts={}
@@ -86,7 +100,8 @@ def run(root,work):
             print("DAY_CALIBRATION_FAILURE="+json.dumps(detail,sort_keys=True),flush=True)
         P.require(H.L.hash_file(path)==digest,"CALIBRATION_DIAGNOSTIC_SOURCE_CHANGED:"+year)
     summary={"format":"backtest_day_calibration_diagnostic_v1","reviewed_jobs":len(seen),
-             "failed_jobs":len(failures),"failed_target_keys":sum(x["target_days"] for x in failures),
+             "failed_jobs":len(failures),
+             "factor_one_turnover_outlier_stockdays":sum(len(x["factor_one_turnover_outliers"]) for x in failures),"failed_target_keys":sum(x["target_days"] for x in failures),
              "reasons":dict(Counter(reason for x in failures for reason in x["reasons"])),
              "queue_by_year":queue_summary(queue,seen),
              "remaining_query_jobs":len(B.batch_choose(queue,seen,len(queue["jobs"]),deferred=deferred)),

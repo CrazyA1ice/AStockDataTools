@@ -1,0 +1,96 @@
+"""Real temporary-file tests for resumable SHA-guarded swaps."""
+import sys
+import json
+from pathlib import Path
+import tempfile
+import unittest
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import backtest_exact_gap_transaction_apply as A
+
+class ApplyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.folder=self.root/"stage"
+        self.folder.mkdir()
+        (self.folder/"backups").mkdir()
+        self.targets={}
+        self.entries={}
+        for k in ("one","two"):
+            target=self.root/(k+".parquet")
+            backup=self.folder/"backups"/target.name
+            staged=self.folder/target.name
+            target.write_bytes(("old"+k).encode())
+            backup.write_bytes(target.read_bytes())
+            staged.write_bytes(("new"+k).encode())
+            self.targets[k]=target
+            self.entries[k]={"backup":str(backup),"old":A.sha(backup),"new":A.sha(staged)}
+
+    def test_explicit_journal_binding(self):
+        work=self.root
+        folder=work/"exact-append-transaction-test"
+        patch=work/"exact-five-period-patch-test"
+        folder.mkdir();patch.mkdir()
+        periods=A.T.PERIOD_COUNTS
+        receipt={"format":"backtest_exact_five_period_patch_v1","append_only_ready":True,
+                 "formal_market_files_written":False,"stockdays":1,
+                 "months":[{"month":"2026-11","stockdays":1,
+                            "keys":[["2026-11-25","BJ920000"]],
+                            "append_only_ready":True,"existing_derived_conflicts":{},
+                            "patches":{p:{"rows":n} for p,n in periods.items()},
+                            "formal_sha256":{p:"old" for p in periods},"day_sha256":"day"}]}
+        (patch/"receipt.json").write_text(json.dumps(receipt),encoding="utf-8")
+        doc={"format":A.T.FORMAT,"month":"2026-11","status":"PREPARED_NOT_APPLIED",
+             "formal_market_files_written":False,"stockdays":1,"day_sha256":"day",
+             "patch_receipt_sha256":A.sha(patch/"receipt.json"),"run_dir":str(folder),
+             "entries":{p:{"old":"old"} for p in periods},
+             "counts":{p:{"added":n,"old_rows":100,"total_rows":100+n} for p,n in periods.items()}}
+        journal=folder/"journal.json"
+        journal.write_text(json.dumps(doc),encoding="utf-8")
+        digest=A.sha(journal)
+        result=A.binding(work,folder,patch,digest)
+        self.assertEqual(result[-1],1)
+        self.assertEqual(result[2],{("2026-11-25","BJ920000")})
+        with self.assertRaisesRegex(ValueError,"OWNER_JOURNAL_SHA"):
+            A.binding(work,folder,patch,"0"*64)
+        doc["entries"]["1min"]["old"]="unrelated"
+        journal.write_text(json.dumps(doc),encoding="utf-8")
+        with self.assertRaisesRegex(ValueError,"PATCH_BASE_SHA"):
+            A.binding(work,folder,patch,A.sha(journal))
+
+    def test_swap_and_idempotent_resume(self):
+        for _ in range(2):
+            A.swap(self.targets,self.folder,self.entries,lambda:None,lambda x:None)
+            self.assertEqual(A.preflight(self.targets,self.folder,self.entries),{"one":"NEW","two":"NEW"})
+
+    def test_tampered_backup_stops_before_any_swap(self):
+        Path(self.entries["two"]["backup"]).write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError,"BACKUP_CHANGED"):
+            A.swap(self.targets,self.folder,self.entries,lambda:None)
+        self.assertEqual(A.sha(self.targets["one"]),self.entries["one"]["old"])
+
+    def test_external_target_stops_before_any_swap(self):
+        self.targets["two"].write_bytes(b"external")
+        with self.assertRaisesRegex(ValueError,"EXTERNAL_TARGET_CHANGE"):
+            A.swap(self.targets,self.folder,self.entries,lambda:None)
+        self.assertEqual(A.sha(self.targets["one"]),self.entries["one"]["old"])
+
+    def test_interrupted_after_first_swap_resumes(self):
+        def guard():
+            if A.sha(self.targets["one"])==self.entries["one"]["new"]:
+                raise RuntimeError("interrupted")
+        with self.assertRaisesRegex(RuntimeError,"interrupted"):
+            A.swap(self.targets,self.folder,self.entries,guard,lambda x:None)
+        self.assertEqual(A.preflight(self.targets,self.folder,self.entries),{"one":"NEW","two":"OLD"})
+        A.swap(self.targets,self.folder,self.entries,lambda:None,lambda x:None)
+        self.assertEqual(A.preflight(self.targets,self.folder,self.entries),{"one":"NEW","two":"NEW"})
+
+    def test_tampered_staged_file_blocks(self):
+        (self.folder/"two.parquet").write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError,"STAGED_CHANGED"):
+            A.swap(self.targets,self.folder,self.entries,lambda:None)
+        self.assertEqual(A.sha(self.targets["one"]),self.entries["one"]["old"])
+
+if __name__=="__main__":
+    unittest.main()

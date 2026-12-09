@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Commit an explicitly SHA-pinned, prepared November or pinned October append transaction.
+
+Caller must disable the single Windows task and stop external readers.
+No QMT calls, no new candidate construction. SHA-bound per-file atomic
+replacement; not a cross-file atomic transaction. On interruption leave
+task disabled and rerun with the same journal to resume.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import backtest_exact_gap_source_pilot as P
+import backtest_exact_gap_transaction_prepare as T
+
+JOURNAL_SHA="f870ea17d458f6ba83190fb25791c62a1a27bae9e48cb61805d41077a1a2bb26"
+PATCH_SHA="9696778a32116d416764115521480097c9cf51f185d6ffbdc3eb3008726fcab6"
+DAY_SHA="eb8bbcf7d465831ea363ce91be8385c4c7c1d6d54c7f883d2beea4bfa84a0545"
+STOCKDAYS=541
+OCT_JOURNAL_SHA="cbd97bd42961c6c268ab4f01124883e54a5df93b3f8ae24b6a8e34bde7dc598b"
+OCT_TRANSACTION_FOLDER="exact-append-transaction-20261208-120430-784045"
+TASK="AStockDataTools-ParquetLiveSync"
+PATCH_FOLDER="exact-five-period-patch-20261207-195835-234220"
+TRANSACTION_FOLDER="exact-append-transaction-20261207-205350-756520"
+
+def sha(path):
+    path=Path(path)
+    P.require(not path.is_symlink() and path.is_file(),"MISSING_OR_LINKED_FILE:"+str(path))
+    with path.open("rb") as f:
+        h=hashlib.sha256()
+        for chunk in iter(lambda:f.read(1024*1024),b""):
+            h.update(chunk)
+        return h.hexdigest()
+
+def task_disabled():
+    if os.name!="nt":
+        raise ValueError("WINDOWS_TASK_GUARD_REQUIRED")
+    engine=Path(os.environ["SystemRoot"])/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
+    command="(Get-ScheduledTask -TaskName '"+TASK+"' -ErrorAction Stop).State.ToString()"
+    p=subprocess.run([str(engine),"-NoProfile","-NonInteractive","-Command",command],
+                     capture_output=True,text=True,timeout=30,check=True)
+    P.require(p.stdout.strip()=="Disabled","SCHEDULE_MUST_REMAIN_DISABLED")
+
+def preflight(targets,folder,entries):
+    P.require(set(targets)==set(entries),"TARGET_SCOPE")
+    states={}
+    for k,target in targets.items():
+        e=entries[k]
+        P.require(e["old"]!=e["new"],"UNCHANGED_TARGET:"+k)
+        backup=folder/"backups"/(k+target.suffix)
+        staged=folder/(k+target.suffix)
+        P.require(Path(e["backup"]).resolve()==backup.resolve() and sha(backup)==e["old"],"BACKUP_CHANGED:"+k)
+        P.require(sha(staged)==e["new"],"STAGED_CHANGED:"+k)
+        current=sha(target)
+        P.require(current in (e["old"],e["new"]),"EXTERNAL_TARGET_CHANGE:"+k)
+        states[k]="NEW" if current==e["new"] else "OLD"
+    return states
+
+def swap(targets,folder,entries,guard,emit=print):
+    # All files and backups checked before the first swap.
+    states=preflight(targets,folder,entries)
+    for k,target in targets.items():
+        guard()
+        e=entries[k]
+        current=sha(target)
+        P.require(current in (e["old"],e["new"]),"EXTERNAL_TARGET_CHANGE:"+k)
+        if current==e["new"]:
+            emit("EXACT_APPEND_ALREADY_SWAPPED="+k)
+            continue
+        staged=folder/(k+target.suffix)
+        scratch=target.with_name(target.name+".exact-gap-541.part")
+        P.require(not scratch.is_symlink(),"SCRATCH_LINK")
+        # Only our own deterministic scratch from a previous interrupted copy.
+        if scratch.exists():
+            P.require(scratch.is_file(),"SCRATCH_NOT_FILE")
+            scratch.unlink()
+        with staged.open("rb") as src,scratch.open("xb") as dst:
+            shutil.copyfileobj(src,dst,1024*1024)
+            dst.flush()
+            os.fsync(dst.fileno())
+        P.require(sha(scratch)==e["new"] and sha(target)==e["old"],"SWAP_PRECHECK:"+k)
+        guard()
+        os.replace(scratch,target)
+        P.require(sha(target)==e["new"],"SWAP_POSTCHECK:"+k)
+        emit("EXACT_APPEND_SWAPPED="+k)
+    P.require(all(sha(targets[k])==e["new"] for k,e in entries.items()),"FINAL_SHA")
+    return states
+
+def binding(work,folder,patch_dir=None,journal_sha=None):
+    """Explicit owner journal digest, or the historical first-batch pin."""
+    if patch_dir is None and journal_sha is None:
+        patch_dir=work/PATCH_FOLDER
+        journal_sha=JOURNAL_SHA
+        P.require(folder.name==TRANSACTION_FOLDER,"FIRST_TRANSACTION_SCOPE")
+    P.require(patch_dir is not None and isinstance(journal_sha,str)
+              and re.fullmatch(r"[0-9a-f]{64}",journal_sha),"EXPLICIT_JOURNAL_PIN_REQUIRED")
+    for path,prefix in ((folder,"exact-append-transaction-"),(patch_dir,"exact-five-period-patch-")):
+        P.require(path.resolve().parent==work.resolve() and path.name.startswith(prefix)
+                  and not path.is_symlink(),"TRANSACTION_OR_PATCH_SCOPE")
+    jp=folder/"journal.json"
+    P.require(sha(jp)==journal_sha,"OWNER_JOURNAL_SHA")
+    doc=P.load(jp)
+    pp=patch_dir/"receipt.json"
+    patch_sha=sha(pp)
+    P.require(doc.get("patch_receipt_sha256")==patch_sha,"PATCH_RECEIPT_CHANGED")
+    month=doc.get("month")
+    P.require(month in (T.MONTH,T.OCT),"OWNER_JOURNAL_MONTH")
+    m,keys=T.validate_scope(P.load(pp),month)
+    if month==T.OCT:
+        P.require(journal_sha==OCT_JOURNAL_SHA and folder.name==OCT_TRANSACTION_FOLDER
+                  and patch_dir.name==T.OCT_PATCH_FOLDER,"OCTOBER_OWNER_PIN")
+        T.validate_october(m,keys)
+    stockdays=len(keys);day_sha=doc.get("day_sha256")
+    P.require(doc.get("format")==T.FORMAT and doc.get("month")==month
+              and doc.get("status")=="PREPARED_NOT_APPLIED"
+              and doc.get("formal_market_files_written") is False
+              and doc.get("stockdays")==stockdays and day_sha==m["day_sha256"],"OWNER_JOURNAL_SCOPE")
+    P.require(Path(doc["run_dir"]).resolve()==folder.resolve(),"JOURNAL_RUN_DIR")
+    P.require(all(doc["entries"][p]["old"]==m["formal_sha256"][p] for p in T.PERIOD_COUNTS),"PATCH_BASE_SHA")
+    for p,n in T.PERIOD_COUNTS.items():
+        c=doc["counts"][p]
+        P.require(c["added"]==n*stockdays and c["total_rows"]==c["old_rows"]+c["added"],"JOURNAL_COUNTS:"+p)
+    return doc,m,keys,journal_sha,patch_sha,day_sha,stockdays
+
+def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
+    import local_layout as L
+    import market_month_storage as S
+    import market_derived_cycles as D
+    import finish_paid241_cutover as F
+    import backtest_targeted_market_contract as M
+    base=L.storage_root(root)
+    workspace=work.parent/"market_update"
+    doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
+    P.require(doc["root"]==str(base.resolve()),"OWNER_JOURNAL_ROOT")
+    month=doc["month"]
+    targets={p:M.month_path(base,p,month) for p in T.PERIOD_COUNTS}
+    for p in D.PERIODS: targets["tx_"+p]=F.txpath(workspace,p,month)
+    targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
+    def guard():
+        if apply: task_disabled()
+        P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
+    guard()
+    P.require(sha(M.month_path(base,"day",month))==day_sha,"INDEPENDENT_DAY_CHANGED")
+    states=preflight(targets,folder,doc["entries"])
+    if month==T.OCT:
+        staged=S._json(folder/"minute_ledger.json")["periods"]["1min"][month]
+        P.require(S.accepted_historical_contract(month,staged)
+                  and staged["sha256"]==doc["entries"]["1min"]["new"],"OCTOBER_STAGED_CONTRACT")
+        # A detached worktree is not the scheduled runner. Require the exact
+        # production module bytes before any October swap.
+        production=work.parent.parent/"market_month_storage.py"
+        P.require(sha(production)==sha(Path(S.__file__)),"OCTOBER_PRODUCTION_GUARD_NOT_DEPLOYED")
+    if not apply:
+        result={"status":"EXACT_APPEND_PREFLIGHT_PASS","states":states,"stockdays":stockdays,
+                "formal_market_files_written":False}
+        print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
+        return result
+    swap(targets,folder,doc["entries"],guard,lambda x:print(x,flush=True))
+    P.require(sha(M.month_path(base,"day",month))==day_sha,"INDEPENDENT_DAY_CHANGED")
+    ledger=S.state_for(root,workspace=workspace)
+    derived=D._ledger(root,workspace)
+    entry=ledger["periods"]["1min"][month]
+    P.require(entry["sha256"]==doc["entries"]["1min"]["new"]
+              and entry["rows"]==doc["counts"]["1min"]["total_rows"]
+              and "EXACT_GAP_APPEND:"+patch_sha in entry["sources"],"FINAL_MINUTE_LEDGER")
+    P.require(S.accepted_historical_contract(month,entry),"FINAL_HISTORICAL_CONTRACT")
+    for p in D.PERIODS:
+        e=derived["months"][p][month]
+        P.require(e["sha256"]==doc["entries"][p]["new"] and e["source_month_sha256"]==entry["sha256"],"FINAL_DERIVED_LEDGER:"+p)
+    result={"format":T.FORMAT,"status":"EXACT_FIVE_PERIOD_APPEND_COMMITTED",
+            "journal_sha256":journal_sha,"stockdays":stockdays,
+            "added_rows":{p:c["added"] for p,c in doc["counts"].items()},
+            "formal_market_files_written":True,"day_unchanged":True,"scheduler_remains_disabled":True,
+            "qmt_download_calls":0}
+    S._save(folder/"complete.json",result)
+    print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
+    return result
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ("root","work","transaction-dir"):p.add_argument("--"+name,type=Path,required=True)
+    p.add_argument("--apply",action="store_true")
+    p.add_argument("--patch-dir",type=Path)
+    p.add_argument("--journal-sha256")
+    a=p.parse_args()
+    P.require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work"
+              and not a.work.is_symlink(),"WORK_SCOPE")
+    import live_sync as LIVE
+    LIVE.WORK=a.work.resolve().parent
+    with LIVE.exclusive_writer():
+        run(a.root,a.work,a.transaction_dir,apply=a.apply,patch_dir=a.patch_dir,journal_sha=a.journal_sha256)
+
+if __name__=="__main__":main()

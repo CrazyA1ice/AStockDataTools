@@ -20,6 +20,20 @@ class ExchangeDelistTests(unittest.TestCase):
                "DELIST_DATE":"2025-02-10"}]
         self.assertEqual(set(X.parse_list("SH",rows)),{"SH600898"})
 
+    def test_compact_sse_dates_and_rejection(self):
+        row={"COMPANY_CODE":"600898","LIST_DATE":"19960101","DELIST_DATE":"20250210"}
+        self.assertEqual(X.parse_list("SH",[row])["SH600898"][0]["out"],"2025-02-10")
+        self.assertEqual(str(X.parse_date("2025-02-10T00:00:00.000")),"2025-02-10")
+        self.assertIsNone(X.parse_date("20250230"))
+        self.assertIsNone(X.parse_date("2025-02-10T15:00:00"))
+        self.assertEqual(X.sse_schema([row])["parse_reasons"],{"PARSED":1})
+        self.assertEqual(X.sse_schema([row])["known_control_rows"],[row])
+
+    def test_sse_diagnostic_does_not_promote_invalid_dates(self):
+        row={"COMPANY_CODE":"600898","LIST_DATE":"19960101","DELIST_DATE":"--"}
+        self.assertEqual(X.parse_list("SH",[row]),{})
+        self.assertEqual(X.sse_schema([row])["parse_reasons"],{"DELIST_DATE_UNPARSED":1})
+
     def test_date_controls_fail_closed(self):
         known={s:[{"out":d["delisted_from"]}] for s,d in X.E.EVIDENCE.items()
                if s.startswith("SH") and d.get("delisted_from")}

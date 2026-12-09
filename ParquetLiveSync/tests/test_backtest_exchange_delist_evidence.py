@@ -40,6 +40,52 @@ class ExchangeDelistTests(unittest.TestCase):
         listed["SZ"][s][0]["ipo"]="1997-01-01"
         self.assertEqual(X.review(meta,m,listed,{"SZ":True})["counts"],{"EXCHANGE_BAOSTOCK_DATE_DISAGREEMENT":2})
 
+    def test_stdlib_http_size_and_identity(self):
+        from unittest.mock import patch, MagicMock
+        response=MagicMock()
+        response.__enter__.return_value=response
+        response.status=200
+        response.geturl.return_value=X.SSE_URL
+        response.read.return_value=b'{}'
+        with patch("urllib.request.urlopen",return_value=response) as call:
+            self.assertEqual(X.fetch("SH"),b'{}')
+            self.assertEqual(call.call_args.kwargs["timeout"],25)
+            self.assertIn("COMPANY_STATUS=3",call.call_args.args[0].full_url)
+            response.geturl.return_value="https://example.com/"
+            with self.assertRaisesRegex(ValueError,"EXCHANGE_HTTP_IDENTITY"):
+                X.fetch("SH")
+            response.geturl.return_value=X.SSE_URL
+            response.read.return_value=b'x'*(10*1024*1024+1)
+            with self.assertRaisesRegex(ValueError,"EXCHANGE_RESPONSE_SIZE"):
+                X.fetch("SH")
+
+    def test_stdlib_xlsx_strings_serial_dates_and_formula_guard(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from datetime import date
+        ns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        package="http://schemas.openxmlformats.org/package/2006/relationships"
+        names=("证券代码","证券简称","上市日期","终止上市日期","样本")
+        workbook=f'<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets><sheet name="data" sheetId="1" r:id="rId1"/></sheets></workbook>'
+        relationships=f'<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+        shared=f'<sst xmlns="{ns}">'+''.join(f'<si><t>{v}</t></si>' for v in names)+'</sst>'
+        header=''.join(f'<c r="{col}1" t="s"><v>{i}</v></c>' for i,col in enumerate("ABCD"))
+        serial=(date(2025,7,16)-date(1899,12,30)).days
+        body=f'<c r="A2"><v>622</v></c><c r="B2" t="s"><v>4</v></c><c r="C2" t="inlineStr"><is><t>1996-01-01</t></is></c><c r="D2"><v>{serial}</v></c>'
+        def make(row):
+            buf=BytesIO()
+            with ZipFile(buf,"w") as z:
+                z.writestr("xl/workbook.xml",workbook)
+                z.writestr("xl/_rels/workbook.xml.rels",relationships)
+                z.writestr("xl/sharedStrings.xml",shared)
+                z.writestr("xl/worksheets/sheet1.xml",f'<worksheet xmlns="{ns}"><sheetData><row r="1">{header}</row><row r="2">{row}</row></sheetData></worksheet>')
+            return buf.getvalue()
+        rows=X.decode("SZ",make(body))
+        self.assertEqual(X.parse_list("SZ",rows)["SZ000622"][0]["out"],"2025-07-16")
+        with self.assertRaisesRegex(ValueError,"SZSE_XLSX_FORMULA"):
+            X.decode("SZ",make(body.replace("<v>622</v>","<f>1+1</f><v>622</v>")))
+
     def test_sse_never_certified_by_ambiguous_field(self):
         s="SH600898";m={s:[{"type":"1","status":"0","ipoDate":"1996-01-01","outDate":"2025-02-10"}]}
         listed={"SH":{s:[{"ipo":"1996-01-01","out":"2025-02-10","name":"sample"}]}}

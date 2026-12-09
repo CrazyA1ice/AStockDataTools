@@ -31,7 +31,9 @@ SH_MATCH="SSE_DELIST_FIELD_CORROBORATED_NOT_CERTIFIED"
 
 def parse_date(value):
     s=str(value).strip()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?: 00:00:00)?",s):return None
+    if re.fullmatch(r"\d{8}",s):
+        s=s[:4]+"-"+s[4:6]+"-"+s[6:8]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[ T]00:00:00(?:\.0+)?)?",s):return None
     try:return date.fromisoformat(s[:10])
     except ValueError:return None
 
@@ -54,6 +56,28 @@ def parse_list(market,rows):
         if ipo is None or out is None or out<ipo:continue
         by[market+code].append({"ipo":str(ipo),"out":str(out),"name":name})
     return dict(by)
+
+def sse_schema(rows):
+    """Report actual raw field names and values; never invent alternative semantics."""
+    fields=Counter(k for r in rows for k in r)
+    reasons=Counter()
+    examples=[]
+    known={s[2:] for s,doc in E.EVIDENCE.items() if s.startswith("SH") and doc.get("delisted_from")}
+    control_rows=[]
+    for r in rows:
+        code=str(r.get("A_STOCK_CODE") or r.get("COMPANY_CODE") or "").strip()
+        ipo=parse_date(r.get("LIST_DATE"));out=parse_date(r.get("DELIST_DATE"))
+        if not re.fullmatch(r"6\d{5}",code):reasons["NOT_A_CODE"]+=1
+        elif ipo is None:reasons["IPO_DATE_UNPARSED"]+=1
+        elif out is None:reasons["DELIST_DATE_UNPARSED"]+=1
+        elif out<ipo:reasons["DATE_ORDER"]+=1
+        else:reasons["PARSED"]+=1
+        subset={k:v for k,v in r.items() if any(t in k.upper() for t in ("CODE","DATE","STATUS","ABBR"))}
+        if len(examples)<3:examples.append(subset)
+        if any(str(v).strip() in known for k,v in r.items() if "CODE" in k.upper()):
+            control_rows.append(subset)
+    return {"fields":dict(fields),"parse_reasons":dict(reasons),
+            "examples":examples,"known_control_rows":control_rows}
 
 def controls(market,listed):
     known={s:doc["delisted_from"] for s,doc in E.EVIDENCE.items()
@@ -194,7 +218,7 @@ def decode(market,payload):
         return rows
     return decode_szse_xlsx(payload)
 
-def run(root,work):
+def run(root,work,*,replay_dir=None):
     import backtest_targeted_day_repair as H
     _,reports,_,_=P.plan(work)
     ep=work/"day-status-evidence.json";mp=work/"stock-basic-evidence.json"
@@ -213,14 +237,33 @@ def run(root,work):
     recomputed=S.review(reports,evidence,snapshot["metadata"])
     for field in ("records","counts","counts_by_year"):
         P.require(recomputed[field]==meta[field],"EXCHANGE_METADATA_REPLAY:"+field)
+    replay=None
+    if replay_dir is not None:
+        P.require(replay_dir.is_dir() and not replay_dir.is_symlink()
+                  and replay_dir.resolve().parent==work.resolve()
+                  and replay_dir.name.startswith("exchange-delist-evidence-"),"EXCHANGE_REPLAY_SCOPE")
+        replay=P.load(replay_dir/"receipt.json")
+        P.require(replay["format"]=="backtest_exchange_delist_evidence_v1"
+                  and replay["prior_day_status_sha256"]==H.L.hash_file(ep)
+                  and replay["prior_metadata_sha256"]==H.L.hash_file(mp)
+                  and replay["annual_day_sha256"]==hashes,"EXCHANGE_REPLAY_BINDING")
+        for market,filename in (("SH","SH.json"),("SZ","SZ.xlsx")):
+            raw=replay_dir/filename
+            P.require(raw.is_file() and not raw.is_symlink()
+                      and raw.stat().st_size<=10*1024*1024
+                      and H.L.hash_file(raw)==replay["sources"][market]["raw_sha256"],
+                      "EXCHANGE_REPLAY_RAW_SHA:"+market)
     out=work/("exchange-delist-evidence-"+datetime.now(H.L.UTC8).strftime("%Y%m%d-%H%M%S-%f"))
     out.mkdir();listed={};enabled={};sources={}
     for market in ("SH","SZ"):
         try:
-            payload=fetch(market)
-            raw=out/(market+(".json" if market=="SH" else ".xlsx"))
+            filename=market+(".json" if market=="SH" else ".xlsx")
+            payload=(replay_dir/filename).read_bytes() if replay else fetch(market)
+            raw=out/filename
             raw.write_bytes(payload)
             rows=decode(market,payload)
+            if market=="SH":
+                print("SSE_RAW_SCHEMA="+json.dumps(sse_schema(rows),ensure_ascii=True,sort_keys=True),flush=True)
             listed[market]=parse_list(market,rows)
             passed,checks=controls(market,listed[market])
             enabled[market]=passed
@@ -234,9 +277,15 @@ def run(root,work):
     result=review(meta,snapshot["metadata"],listed,enabled)
     result.update(format="backtest_exchange_delist_evidence_v1",sources=sources,
                   prior_day_status_sha256=H.L.hash_file(ep),prior_metadata_sha256=H.L.hash_file(mp),
-                  annual_day_sha256=hashes,run_dir=str(out))
+                  annual_day_sha256=hashes,run_dir=str(out),
+                  replay_of=str(replay_dir) if replay else None,
+                  provider_queries=0 if replay else 2)
     for year,digest in hashes.items():
         P.require(H.L.hash_file(H.annual(base,"day",int(year)))==digest,"EXCHANGE_DAY_CHANGED")
+    if replay:
+        old_sz=[r for r in replay["records"] if r["symbol"].startswith("SZ")]
+        new_sz=[r for r in result["records"] if r["symbol"].startswith("SZ")]
+        P.require(old_sz==new_sz,"EXCHANGE_REPLAY_SZ_EVIDENCE_DRIFT")
     H.S._save(out/"receipt.json",result)
     H.S._save(work/"exchange-delist-evidence.json",result)
     print("EXCHANGE_DELIST_EVIDENCE="+json.dumps({k:v for k,v in result.items()
@@ -247,15 +296,18 @@ def main():
     p.add_argument("--root",type=Path,required=True)
     p.add_argument("--work",type=Path,required=True)
     p.add_argument("--worker",action="store_true")
+    p.add_argument("--replay-dir",type=Path)
     a=p.parse_args()
     P.require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work"
               and not a.work.is_symlink(),"WORK_SCOPE")
     if not a.worker:
-        try:sys.exit(subprocess.run([sys.executable,"-u","-B",str(Path(__file__).resolve()),
-              "--root",str(a.root),"--work",str(a.work),"--worker"],timeout=180).returncode)
+        cmd=[sys.executable,"-u","-B",str(Path(__file__).resolve()),
+              "--root",str(a.root),"--work",str(a.work),"--worker"]
+        if a.replay_dir:cmd.extend(["--replay-dir",str(a.replay_dir)])
+        try:sys.exit(subprocess.run(cmd,timeout=180).returncode)
         except subprocess.TimeoutExpired:
             print("EXCHANGE_DELIST_TIMEOUT=180",flush=True);sys.exit(124)
     import live_sync as LIVE
     LIVE.WORK=a.work.resolve().parent
-    with LIVE.exclusive_writer():run(a.root,a.work)
+    with LIVE.exclusive_writer():run(a.root,a.work,replay_dir=a.replay_dir)
 if __name__=="__main__":main()

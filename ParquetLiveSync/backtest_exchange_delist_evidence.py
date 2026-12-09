@@ -92,17 +92,95 @@ def review(metadata_review,metadata,listed,enabled):
             "qmt_download_calls":0}
 
 def fetch(market):
-    import requests
+    from urllib.parse import urlencode, urlsplit
+    from urllib.request import Request, urlopen
     url,params=(SSE_URL,SSE_PARAMS) if market=="SH" else (SZSE_URL,SZSE_PARAMS)
-    with requests.get(url,params=params,headers={"User-Agent":"Mozilla/5.0",
-          "Referer":"https://www.sse.com.cn/" if market=="SH" else "https://www.szse.cn/"},
-          timeout=(10,25),stream=True) as response:
-        response.raise_for_status()
-        chunks=[];size=0
-        for chunk in response.iter_content(65536):
-            size+=len(chunk);P.require(size<=10*1024*1024,"EXCHANGE_RESPONSE_SIZE")
-            chunks.append(chunk)
-        return b"".join(chunks)
+    request=Request(url+"?"+urlencode(params),headers={"User-Agent":"Mozilla/5.0",
+          "Referer":"https://www.sse.com.cn/" if market=="SH" else "https://www.szse.cn/",
+          "Accept-Encoding":"identity"})
+    with urlopen(request,timeout=25) as response:
+        P.require(response.status==200 and urlsplit(response.geturl()).scheme=="https"
+                  and urlsplit(response.geturl()).hostname==urlsplit(url).hostname,
+                  "EXCHANGE_HTTP_IDENTITY")
+        limit=10*1024*1024
+        payload=response.read(limit+1)
+        P.require(0<len(payload)<=limit,"EXCHANGE_RESPONSE_SIZE")
+        return payload
+
+def decode_szse_xlsx(payload):
+    """Minimal bounded reader for an official tabular XLSX, not general Excel."""
+    import posixpath
+    from zipfile import ZipFile
+    from xml.etree import ElementTree as ET
+    from datetime import timedelta
+    ns="{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    rel="{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    columns=("证券代码","证券简称","上市日期","终止上市日期")
+    with ZipFile(BytesIO(payload)) as z:
+        infos=z.infolist()
+        P.require(len(infos)<=200 and len({i.filename for i in infos})==len(infos)
+                  and sum(i.file_size for i in infos)<=30*1024*1024,"SZSE_XLSX_SIZE")
+        def xml(name):
+            raw=z.read(name)
+            P.require(b"<!DOCTYPE" not in raw.upper() and b"<!ENTITY" not in raw.upper(),
+                      "SZSE_XLSX_XML_DECLARATION")
+            return ET.fromstring(raw)
+        wb=xml("xl/workbook.xml")
+        prop=wb.find(ns+"workbookPr")
+        P.require(prop is None or prop.get("date1904","0") in ("0","false"),
+                  "SZSE_XLSX_DATE_SYSTEM")
+        sheets=wb.findall(ns+"sheets/"+ns+"sheet")
+        P.require(len(sheets)==1,"SZSE_XLSX_SHEET_COUNT")
+        rid=sheets[0].get(rel+"id")
+        links=[r for r in xml("xl/_rels/workbook.xml.rels") if r.get("Id")==rid]
+        P.require(len(links)==1 and links[0].get("TargetMode","Internal")=="Internal"
+                  and links[0].get("Type","").endswith("/worksheet"),"SZSE_XLSX_SHEET_REL")
+        target=links[0].get("Target","")
+        sheet=posixpath.normpath(target.lstrip("/") if target.startswith("/") else "xl/"+target)
+        P.require(sheet.startswith("xl/worksheets/") and sheet.endswith(".xml"),
+                  "SZSE_XLSX_SHEET_PATH")
+        strings=[]
+        if "xl/sharedStrings.xml" in z.namelist():
+            strings=["".join(t.text or "" for t in item.iter(ns+"t"))
+                     for item in xml("xl/sharedStrings.xml").findall(ns+"si")]
+        def cell(c):
+            P.require(c.find(ns+"f") is None,"SZSE_XLSX_FORMULA")
+            kind=c.get("t","n");v=c.findtext(ns+"v","")
+            if kind=="inlineStr":return "".join(t.text or "" for t in c.iter(ns+"t"))
+            if kind=="s":
+                index=int(v)
+                P.require(0<=index<len(strings),"SZSE_XLSX_STRING_INDEX")
+                return strings[index]
+            P.require(kind in ("n","str","d"),"SZSE_XLSX_CELL_TYPE")
+            return v
+        values=[]
+        for row in xml(sheet).findall(ns+"sheetData/"+ns+"row"):
+            cells={}
+            for c in row.findall(ns+"c"):
+                match=re.fullmatch(r"([A-Z]{1,3})[1-9][0-9]*",c.get("r",""))
+                P.require(match is not None and match[1] not in cells,"SZSE_XLSX_CELL_REF")
+                cells[match[1]]=cell(c).strip()
+            if any(cells.values()):values.append(cells)
+            P.require(len(values)<=20000,"SZSE_XLSX_ROW_LIMIT")
+        headers=[(i,{v:k for k,v in row.items()}) for i,row in enumerate(values[:10])
+                 if all(v in row.values() for v in columns)]
+        P.require(len(headers)==1,"SZSE_TERMINATION_SCHEMA")
+        start,header=headers[0]
+        def date_value(v):
+            if re.fullmatch(r"[0-9]{4,5}(?:\\.0+)?",v):
+                serial=int(float(v))
+                P.require(61<=serial<=80000,"SZSE_XLSX_DATE_SERIAL")
+                return str(date(1899,12,30)+timedelta(days=serial))
+            if re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}T00:00:00",v):return v[:10]
+            return v
+        rows=[]
+        for row in values[start+1:]:
+            item={name:row.get(header[name],"") for name in columns}
+            if not any(item.values()):continue
+            for name in columns[2:]:item[name]=date_value(item[name])
+            rows.append(item)
+        P.require(bool(rows),"SZSE_EMPTY_RESULT")
+        return rows
 
 def decode(market,payload):
     if market=="SH":
@@ -114,11 +192,7 @@ def decode(market,payload):
         if total is not None:P.require(int(total)<=len(rows),"SSE_TRUNCATED_LIST")
         P.require(any("DELIST_DATE" in r for r in rows),"SSE_DATE_FIELD")
         return rows
-    import pandas as pd
-    df=pd.read_excel(BytesIO(payload),dtype=str).fillna("")
-    P.require(set(("证券代码","证券简称","上市日期","终止上市日期"))<=set(df.columns)
-              and not df.empty,"SZSE_TERMINATION_SCHEMA")
-    return df.to_dict("records")
+    return decode_szse_xlsx(payload)
 
 def run(root,work):
     import backtest_targeted_day_repair as H

@@ -34,6 +34,31 @@ class ExchangeDelistTests(unittest.TestCase):
         self.assertEqual(X.parse_list("SH",[row]),{})
         self.assertEqual(X.sse_schema([row])["parse_reasons"],{"DELIST_DATE_UNPARSED":1})
 
+    def test_documented_jinzhou_discrepancy_is_exact_and_not_general_tolerance(self):
+        known={s:[{"out":d["delisted_from"]}] for s,d in X.E.EVIDENCE.items()
+               if s.startswith("SH") and d.get("delisted_from")}
+        known["SH600190"]=[{"out":"2025-07-28"},{"out":"2025-07-28"}]
+        ok,details=X.controls("SH",known)
+        self.assertTrue(ok)
+        self.assertEqual(details["SH600190"]["control_class"],"DOCUMENTED_NONTERMINATION_FIELD_DATE")
+        self.assertEqual(details["SH600190"]["expected"],"2025-07-25")
+        self.assertEqual(details["SH600190"]["actual"],["2025-07-28"])
+        known["SH600898"]=[{"out":"2025-02-11"}]
+        self.assertFalse(X.controls("SH",known)[0])
+        known["SH600898"]=[{"out":"2025-02-10"}]
+        known["SH600190"]=[{"out":"2025-07-29"}]
+        self.assertFalse(X.controls("SH",known)[0])
+
+    def test_documented_control_never_promoted_as_sse_corroboration(self):
+        s="SH600190"
+        m={s:[{"type":"1","status":"0","ipoDate":"1999-06-09","outDate":"2025-07-28"}]}
+        listed={"SH":{s:[{"ipo":"1999-06-09","out":"2025-07-28","name":"sample"}]}}
+        meta={"records":[{"symbol":s,"day":"2025-07-29","year":2025,
+                          "metadata_review":"POSTDELIST_METADATA_HINT"}],
+              "counts":{"POSTDELIST_METADATA_HINT":1}}
+        self.assertEqual(X.review(meta,m,listed,{"SH":True})["counts"],
+                         {"SSE_DOCUMENTED_DATE_SEMANTICS_CONFLICT":1})
+
     def test_date_controls_fail_closed(self):
         known={s:[{"out":d["delisted_from"]}] for s,d in X.E.EVIDENCE.items()
                if s.startswith("SH") and d.get("delisted_from")}

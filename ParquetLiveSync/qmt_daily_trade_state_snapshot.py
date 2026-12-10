@@ -66,8 +66,8 @@ def trading_days(xt,day):
         v=scalar(value);sv=str(v)
         if re.fullmatch(r"[0-9]{8}",sv):
             d=datetime.strptime(sv,"%Y%m%d").date()
-        elif type(v) is int and 946684800000<=v<=4102444800000:
-            d=L.market_ts_day(v)
+        elif (type(v) is int or isinstance(v,str)) and re.fullmatch(r"[0-9]{13}",sv) and 946684800000<=int(sv)<=4102444800000:
+            d=L.market_ts_day(int(sv))
         else:raise ValueError("DAILY_STATE_CALENDAR_VALUE")
         require(start<=d<=day and d.weekday()<5,"DAILY_STATE_CALENDAR_SCOPE")
         days.add(d)
@@ -133,11 +133,11 @@ def normalize(code,detail,tick,observed):
 def universe(xt):
     names=set(xt.get_sector_list() or [])
     codes=set();coverage={}
-    for sector in ("沪深A股","北交所","北证A股"):
+    for sector in ("沪深A股","沪深京A股","北交所","北证A股","北交所A股","京市A股"):
         if sector not in names and sector!="沪深A股":continue
         members=xt.get_stock_list_in_sector(sector) or []
         found={c for c in members if isinstance(c,str) and CODE.fullmatch(c)
-               and (sector=="沪深A股" or c.endswith(".BJ"))}
+               and (sector in ("沪深A股","沪深京A股") or c.endswith(".BJ"))}
         coverage[sector]=len(found);codes.update(found)
     require(any(c.endswith(".SH") for c in codes) and any(c.endswith(".SZ") for c in codes)
               and len(codes)<=10000,"DAILY_STATE_UNIVERSE")

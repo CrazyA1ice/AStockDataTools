@@ -24,6 +24,11 @@ DAY_SHA="eb8bbcf7d465831ea363ce91be8385c4c7c1d6d54c7f883d2beea4bfa84a0545"
 STOCKDAYS=541
 OCT_JOURNAL_SHA="cbd97bd42961c6c268ab4f01124883e54a5df93b3f8ae24b6a8e34bde7dc598b"
 OCT_TRANSACTION_FOLDER="exact-append-transaction-20261208-120430-784045"
+DEC_JOURNAL_SHA="22a1132a30bca68207f716d535834229ef57a2587a56f278a52fc35e5656c4fe"
+DEC_PATCH_SHA="4d190a16b7ca0f3a152e9c056a9dc6636edb17f51cfadc8160003c666ae58839"
+DEC_DAY_SHA="b5d21b6f85d29d1db51b3dd6eb706cf776c52058422b8589d91a4e4e23426224"
+DEC_TRANSACTION_FOLDER="exact-append-transaction-20261210-233657-874149"
+DEC_PATCH_FOLDER="exact-five-period-patch-20261210-233648-924131"
 TASK="AStockDataTools-ParquetLiveSync"
 PATCH_FOLDER="exact-five-period-patch-20261207-195835-234220"
 TRANSACTION_FOLDER="exact-append-transaction-20261207-205350-756520"
@@ -109,12 +114,16 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
     patch_sha=sha(pp)
     P.require(doc.get("patch_receipt_sha256")==patch_sha,"PATCH_RECEIPT_CHANGED")
     month=doc.get("month")
-    P.require(month in (T.MONTH,T.OCT),"OWNER_JOURNAL_MONTH")
+    P.require(month in (T.MONTH,T.OCT,T.DEC),"OWNER_JOURNAL_MONTH")
     m,keys=T.validate_scope(P.load(pp),month)
     if month==T.OCT:
         P.require(journal_sha==OCT_JOURNAL_SHA and folder.name==OCT_TRANSACTION_FOLDER
                   and patch_dir.name==T.OCT_PATCH_FOLDER,"OCTOBER_OWNER_PIN")
         T.validate_october(m,keys)
+    if month==T.DEC:
+        P.require(journal_sha==DEC_JOURNAL_SHA and patch_sha==DEC_PATCH_SHA
+                  and folder.name==DEC_TRANSACTION_FOLDER and patch_dir.name==DEC_PATCH_FOLDER
+                  and keys=={T.DEC_KEY} and m["day_sha256"]==DEC_DAY_SHA,"DECEMBER_OWNER_PIN")
     stockdays=len(keys);day_sha=doc.get("day_sha256")
     P.require(doc.get("format")==T.FORMAT and doc.get("month")==month
               and doc.get("status")=="PREPARED_NOT_APPLIED"
@@ -147,6 +156,29 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     guard()
     P.require(sha(M.month_path(base,"day",month))==day_sha,"INDEPENDENT_DAY_CHANGED")
     states=preflight(targets,folder,doc["entries"])
+    if month==T.DEC:
+        import pyarrow.parquet as pq
+        patch=P.load(patch_dir/"receipt.json")
+        original=workspace/"daily"/(T.DEC_KEY[0]+".json")
+        original_sha=sha(original)
+        original_doc=P.load(original)
+        P.require(original_sha==patch["original_daily_receipt_sha256"]
+                  and original_doc.get("quarantined")=={T.DEC_KEY[1]:T.DEC_REASON}
+                  and original_doc["sha256"]==patch["original_daily_candidate_sha256"]
+                  and sha(original.with_suffix(".parquet"))==original_doc["sha256"],
+                  "DECEMBER_ORIGINAL_RECEIPT_DRIFT")
+        P.require(sha(work.parent.parent/"update_market.py")==patch["production_gate_sha256"],
+                  "DECEMBER_PRODUCTION_GATE_CHANGED")
+        for p,n in T.PERIOD_COUNTS.items():
+            file=patch_dir/month/(p+".parquet")
+            P.require(sha(file)==m["patches"][p]["sha256"],"DECEMBER_PATCH_SHA:"+p)
+            actual=M.minute_groups(folder/(p+".parquet"),keys)
+            expected=pq.read_table(file).to_pylist()
+            fields=("open","high","low","close","volume","amount")
+            signature=lambda rows:sorted((r["ts"],*(r[f] for f in fields)) for r in rows)
+            P.require(set(actual)==keys and len(actual[T.DEC_KEY])==n
+                      and signature(actual[T.DEC_KEY])==signature(expected),
+                      "DECEMBER_STAGED_KEY_VALUES:"+p)
     if month==T.OCT:
         staged=S._json(folder/"minute_ledger.json")["periods"]["1min"][month]
         P.require(S.accepted_historical_contract(month,staged)
@@ -177,6 +209,13 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
             "added_rows":{p:c["added"] for p,c in doc["counts"].items()},
             "formal_market_files_written":True,"day_unchanged":True,"scheduler_remains_disabled":True,
             "qmt_download_calls":0}
+    if month==T.DEC:
+        P.require(sha(original)==original_sha,"DECEMBER_ORIGINAL_RECEIPT_CHANGED")
+        for p,n in T.PERIOD_COUNTS.items():
+            actual=M.minute_groups(targets[p],keys)
+            P.require(set(actual)==keys and len(actual[T.DEC_KEY])==n,"DECEMBER_FINAL_KEYS:"+p)
+        result.update(repaired_keys=[list(T.DEC_KEY)],original_daily_receipt_unchanged=True,
+                      original_daily_receipt_sha256=original_sha,repair_kind="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE")
     S._save(folder/"complete.json",result)
     print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
     return result

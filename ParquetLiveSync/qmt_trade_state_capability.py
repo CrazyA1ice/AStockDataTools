@@ -61,10 +61,17 @@ def history_record(code,frame,start,end):
         seen.add(d);counts["EXACT_DATE"]+=1
         pre=price(row.get("preClose"));flag=scalar(row.get("suspendFlag"))
         counts["PRECLOSE_VALID" if pre is not None else "PRECLOSE_UNKNOWN"]+=1
-        counts["SUSPEND_FLAG_"+str(flag) if type(flag) is int and flag in (0,1) else "SUSPEND_FLAG_OTHER_OR_UNKNOWN"]+=1
+        counts["SUSPEND_FLAG_"+str(flag) if type(flag) is int and flag in (-1,0,1) else "SUSPEND_FLAG_OTHER_OR_UNKNOWN"]+=1
         if len(samples)<2:samples.append({"day":str(d),"preClose":pre,"suspendFlag":flag})
     return {"code":code,"start":start,"end":end,"rows":len(rows),"fields":cols,
             "counts":dict(counts),"samples":samples}
+
+def read_history(xt,codes,start,end):
+    """Native xtdata signature: no subscribe kwarg; no explicit subscriptions."""
+    frames=xt.get_market_data_ex(field_list=["time","preClose","suspendFlag"],stock_list=codes,
+        period="1d",start_time=start,end_time=end,count=-1,dividend_type="none",fill_data=False)
+    P.require(isinstance(frames,dict),"QMT_HISTORY_RESPONSE")
+    return frames
 
 def run(xt,work):
     start=datetime.now(L.UTC8);clock=time.monotonic()
@@ -82,9 +89,7 @@ def run(xt,work):
         except Exception as e:errors.append({"code":code,"api":"get_instrument_detail","error":type(e).__name__+": "+str(e)[:150]})
     for a,b in WINDOWS:
         try:
-            frames=xt.get_market_data_ex(field_list=["time","preClose","suspendFlag"],stock_list=chosen,
-                period="1d",start_time=a,end_time=b,count=-1,dividend_type="none",fill_data=False,subscribe=False)
-            P.require(isinstance(frames,dict),"QMT_HISTORY_RESPONSE")
+            frames=read_history(xt,chosen,a,b)
             hist.extend(history_record(code,frames.get(code),a,b) for code in chosen)
         except Exception as e:errors.append({"start":a,"end":b,"api":"get_market_data_ex","error":type(e).__name__+": "+str(e)[:150]})
     counts=Counter()
@@ -94,7 +99,7 @@ def run(xt,work):
             "risk_sector_candidates":members,"details":details,"historical_cache":hist,"errors":errors,
             "detail_returned":sum(r["status"]=="DETAIL_RETURNED" for r in details),
             "ordered_limit_pairs":sum(r.get("finite_ordered_limit_pair",False) for r in details),
-            "historical_counts":dict(counts),"qmt_download_calls":0,"subscriptions_requested":0,
+            "historical_counts":dict(counts),"history_api":"native_xtdata_get_market_data_ex_no_subscribe_argument","qmt_download_calls":0,"subscriptions_requested":0,
             "formal_market_files_written":False,"source_session_certified":False,"authorize_execution":False}
     path=work/("qmt-trade-state-capability-"+start.strftime("%Y%m%d-%H%M%S-%f")+".json")
     S._save(path,report)

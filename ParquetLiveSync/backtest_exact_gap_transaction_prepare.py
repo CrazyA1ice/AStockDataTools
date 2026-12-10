@@ -16,6 +16,9 @@ import backtest_exact_gap_source_pilot as P
 
 MONTH="2026-11"
 OCT="2026-10"
+DEC="2026-12"
+DEC_KEY=("2026-12-10","SZ300462")
+DEC_REASON="ValueError: Independent official DAY materialized OHLC discrepancy: open"
 OCT_PATCH_FOLDER="exact-five-period-patch-20261208-114816-132839"
 OCT_STOCKDAYS=4163
 OCT_DAY_SHA="a588b0bae2db4c033cbf8c3e91b2dc77e198a47373aa1e72f3acc9189fb9184e"
@@ -37,7 +40,7 @@ PERIOD_COUNTS={"1min":241,"5min":48,"15min":16,"30min":8,"60min":4}
 FORMAT="backtest_exact_append_transaction_v1"
 
 def validate_scope(doc,month=MONTH):
-    P.require(month in (MONTH,OCT),"MONTH_SCOPE")
+    P.require(month in (MONTH,OCT,DEC),"MONTH_SCOPE")
     P.require(doc.get("format")=="backtest_exact_five_period_patch_v1"
               and doc.get("append_only_ready") is True
               and doc.get("formal_market_files_written") is False,"PATCH_NOT_READY")
@@ -50,6 +53,9 @@ def validate_scope(doc,month=MONTH):
     P.require(set(m["patches"])==set(PERIOD_COUNTS) and set(m["formal_sha256"])==set(PERIOD_COUNTS),"PATCH_PERIOD_SCOPE")
     for p,n in PERIOD_COUNTS.items():
         P.require(m["patches"][p]["rows"]==n*len(keys),"PATCH_ROW_COUNT:"+p)
+    if month==DEC:
+        P.require(keys=={DEC_KEY} and doc.get("repair_kind")=="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE"
+                  and doc.get("qmt_download_calls")==0,"DECEMBER_EXACT_SCOPE")
     return m,keys
 
 def validate_october(m,keys):
@@ -154,7 +160,14 @@ def run(root,work,patch_dir,*,month=MONTH):
     for k,rows in groups.items():
         rows.sort(key=lambda r:r["ts"])
         P.require(M.grid_type(rows)=="NATIVE_241" and H.valid(refs.get(k,{}) or {}),"GRID_OR_DAY")
-        U.verify_materialized_ohlc(rows,refs[k])
+        if month==DEC:
+            r=S._json(workspace/"daily"/(DEC_KEY[0]+".json"))
+            P.require(r.get("quarantined",{}).get(DEC_KEY[1])==DEC_REASON
+                      and r.get("date")==DEC_KEY[0]
+                      and "DAILY:"+DEC_KEY[0]+":"+r["sha256"] in entry["sources"],"DECEMBER_ORIGINAL_QUARANTINE")
+            U.verify_materialized_ohlc(rows,refs[k],first_traded_open=True)
+        else:
+            U.verify_materialized_ohlc(rows,refs[k])
     for p in D.PERIODS:
         rule=rules[p];expected=[]
         for k in sorted(keys):
@@ -228,7 +241,7 @@ def run(root,work,patch_dir,*,month=MONTH):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("root","work","patch-dir"):p.add_argument("--"+name,type=Path,required=True)
-    p.add_argument("--month",choices=(MONTH,OCT),default=MONTH)
+    p.add_argument("--month",choices=(MONTH,OCT,DEC),default=MONTH)
     a=p.parse_args()
     P.require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")
     import live_sync as LIVE

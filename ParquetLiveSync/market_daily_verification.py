@@ -13,6 +13,7 @@ import re
 
 STAGES = ("EIGHT_PERIODS", "FINANCIAL_DAILY", "SECTORS", "ADJUSTMENTS_ROTATING")
 NAMES = {
+    "TRADE_STATE": "交易状态",
     "EIGHT_PERIODS": "K线",
     "FINANCIAL_DAILY": "财务",
     "SECTORS": "板块",
@@ -21,6 +22,7 @@ NAMES = {
 LABELS = {"PASS": "通过", "PARTIAL": "部分通过",
           "FAIL": "失败", "UNVERIFIED": "未验证", "NOT_RUN": "未运行"}
 JSON_KEYS = {
+    "TRADE_STATE": "QMT_DAILY_STATE=",
     "EIGHT_PERIODS": "MARKET_EIGHT_PERIOD_SUMMARY=",
     "FINANCIAL_DAILY": "QMT_FINANCIAL_CACHE_IMPORT_SUMMARY=",
     "SECTORS": "MARKET_QMT_EXTRA_SUMMARY=",
@@ -57,7 +59,7 @@ def _source_expected(config):
 
 
 def assess(stage: str, exit_code, log_text: str, *, expected_sources=()):
-    if stage not in STAGES:
+    if stage not in (*STAGES, "TRADE_STATE"):
         raise ValueError("Unrecognized stage")
     if exit_code is None:
         return {"execution": "NOT_RUN", "data_validation": "NOT_RUN",
@@ -120,6 +122,28 @@ def assess(stage: str, exit_code, log_text: str, *, expected_sources=()):
                 result["cross_validation"] = "FAIL"
             return result
     if not isinstance(receipt, dict):
+        return result
+
+    if stage == "TRADE_STATE":
+        if receipt.get("format") != "qmt_daily_trade_state_snapshot_v1":
+            return result
+        day = receipt.get("observed_day")
+        if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            return result
+        if ran and receipt.get("status") == "NON_TRADING_DAY_SKIP" and type(receipt.get("calendar_recent_sessions")) is int and receipt["calendar_recent_sessions"] > 0:
+            result.update(data_validation="PASS", detail="QMT日历非交易日，未采集")
+            return result
+        n, matched, valid, errors = (receipt.get(k) for k in ("rows", "same_date_ordered_pairs", "detail_returned", "error_count"))
+        if (ran and receipt.get("status") == "OBSERVATIONS_PUBLISHED"
+                and receipt.get("scope") == "QMT_DISCOVERED_CURRENT_EQUITIES"
+                and all(type(x) is int and x >= 0 for x in (n, matched, valid, errors))
+                and 0 < n and matched <= valid <= n
+                and isinstance(receipt.get("manifest_sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", receipt["manifest_sha256"])
+                and receipt.get("actual_limit_certified") is False and receipt.get("authorize_execution") is False
+                and receipt.get("qmt_download_calls") == 0):
+            result.update(data_validation="PARTIAL" if errors or matched < n else "UNVERIFIED",
+                          detail=f"QMT状态观察{n}只，同日参考价匹配且价格有效{matched}只，错误{errors}；非实际成交认证",
+                          observed_day=day, rows=n, same_date_ordered_pairs=matched)
         return result
 
     if stage == "EIGHT_PERIODS":
@@ -231,7 +255,9 @@ def assess(stage: str, exit_code, log_text: str, *, expected_sources=()):
 def report(run, *, expected_sources=()):
     raw = run.get("stage_records", {})
     sections = {}
-    for stage in STAGES:
+    # Historical four-stage receipts remain readable; new runner explicitly expects fifth.
+    stages = (("TRADE_STATE",)+STAGES if "TRADE_STATE" in run.get("steps_expected", []) or "TRADE_STATE" in raw else STAGES)
+    for stage in stages:
         item = raw.get(stage)
         if not item:
             sections[stage] = assess(stage, None, "", expected_sources=expected_sources)
@@ -245,7 +271,7 @@ def report(run, *, expected_sources=()):
             stage, int(item["exit_code"]), log, expected_sources=expected_sources)
     failures = sum(s["execution"] == "FAIL" for s in sections.values())
     completed = sum(s["execution"] == "PASS" for s in sections.values())
-    if failures or completed != len(STAGES):
+    if failures or completed != len(stages):
         execution = "PARTIAL" if completed else "FAIL"
     else:
         execution = "PASS"
@@ -260,10 +286,10 @@ def report(run, *, expected_sources=()):
                    s["data_validation"] != "PASS" for s in sections.values())
                else "PASS")
     # Keep notification concise, but fully explicit even when steps all exit 0.
-    message = (f"执行{LABELS[execution]}({completed}/4)；"
+    message = (f"执行{LABELS[execution]}({completed}/{len(stages)})；"
                f"数据校验{LABELS[quality]}；跨源验证{LABELS[cross]}。")
     details = []
-    for stage in STAGES:
+    for stage in stages:
         item = sections[stage]
         message += (f" {NAMES[stage]}：数据{LABELS[item['data_validation']]}，"
                     f"跨源{LABELS[item['cross_validation']]}；")

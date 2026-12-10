@@ -19,6 +19,7 @@ $catchup=Join-Path $module 'run-market-catchup.ps1'
 $finance=Join-Path $module 'run-qmt-financial-daily.ps1'
 $notifier=Join-Path $module 'notify-market-update.ps1'
 $qmtProbe=Join-Path $module 'qmt_connect_preflight.py'
+$tradeState=Join-Path $module 'run-qmt-daily-state.ps1'
 $work=Join-Path $module 'work'
 $china=[TimeZoneInfo]::FindSystemTimeZoneById('China Standard Time')
 $chinaNow=[TimeZoneInfo]::ConvertTimeFromUtc([datetime]::UtcNow,$china)
@@ -27,7 +28,7 @@ if(-not $Apply){
     Write-Host ('MARKET_1630_CHINA_NOW='+$chinaNow.ToString('o'))
     Write-Host ('MARKET_2005_RUN_START_CHINA='+$chinaNow.ToString('o'))
     Write-Host 'MARKET_1630_MODE=UNIFIED_SINGLE_RUN'
-    Write-Host 'MARKET_1630_SECTIONS=EIGHT_PERIODS,FINANCIAL_DAILY,SECTORS,ADJUSTMENTS_ROTATING'
+    Write-Host 'MARKET_1630_SECTIONS=TRADE_STATE,EIGHT_PERIODS,FINANCIAL_DAILY,SECTORS,ADJUSTMENTS_ROTATING'
     Write-Host 'MARKET_1630_FINANCIAL_RUNTIME_LIMIT=NONE'
     Write-Host 'MARKET_1630_WINDOWS_TASK_RUNTIME_LIMIT=NONE'
     Write-Host ('MARKET_1630_ADJUSTMENTS_PER_RUN_LIMIT='+$AdjustmentStockLimit)
@@ -66,9 +67,9 @@ $stageRecords=[ordered]@{}
 $transcribing=$false
 $qmtPreflightStatus='NOT_RUN'
 $qmtPreflightAttempts=0
-$stageNames=@('EIGHT_PERIODS','FINANCIAL_DAILY','SECTORS','ADJUSTMENTS_ROTATING')
+$stageNames=@('TRADE_STATE','EIGHT_PERIODS','FINANCIAL_DAILY','SECTORS','ADJUSTMENTS_ROTATING')
 if($HistoryOnly){$stageNames=@('EIGHT_PERIODS')}
-$runScope=if($HistoryOnly){'MARKET_HISTORY_ONLY_PRE_2005'}else{'ALL_FOUR_SECTIONS'}
+$runScope=if($HistoryOnly){'MARKET_HISTORY_ONLY_PRE_2005'}else{'ALL_FIVE_SECTIONS'}
 function Invoke-MarketStage {
     param([string]$Label,[string]$Script,[string[]]$Arguments)
     $stageLog=Join-Path $work ('afternoon-'+$chinaNow.ToString('yyyyMMdd-HHmmss')+'-'+$Label+'.log')
@@ -189,6 +190,10 @@ try {
     # Market/sector/adjustment updates should not wait for a long or
     # quarantined financial vendor scan. Run financial LAST; preserve the
     # existing one-trigger schedule and all private stock-level cursors.
+    # Snapshot today before potentially long catch-up; failure is independent.
+    if(-not $HistoryOnly){
+        Invoke-MarketStage -Label 'TRADE_STATE' -Script $tradeState -Arguments @('-Root',$Root)
+    }
     Invoke-MarketStage -Label 'EIGHT_PERIODS' -Script $catchup -Arguments @('-Root',$Root)
     if(-not $HistoryOnly){
         Invoke-MarketStage -Label 'SECTORS' -Script $update -Arguments @('-Mode','extras','-Root',$Root,'-ExtraSection','sectors','-ExtraStockLimit','1','-ExtraAssetLimit','0')
@@ -279,7 +284,7 @@ try {
     }
     }
     if($qmtPreflightStatus -eq 'QMT_SERVICE_UNAVAILABLE'){
-        $stepText='QMT_SERVICE_UNAVAILABLE：xtquant连接预检6次失败；四个数据阶段均未运行。请确认QMT已登录并等待服务初始化，然后从GUI安全补更。'
+        $stepText='QMT_SERVICE_UNAVAILABLE：xtquant连接预检6次失败；本轮所有数据阶段均未运行。请确认QMT已登录并等待服务初始化，然后从GUI安全补更。'
     }
     try {
         $result.errors=@($failures.ToArray())

@@ -36,6 +36,20 @@ class QmtTradeStateTests(unittest.TestCase):
         r=A.history_record("600001.SH",Frame(rows),"20250101","20250131")
         self.assertEqual(r["counts"],{"EXACT_DATE":2,"PRECLOSE_VALID":1,"SUSPEND_FLAG_0":1,
             "DATE_UNVERIFIED_OR_DUPLICATE":1,"PRECLOSE_UNKNOWN":1,"SUSPEND_FLAG_OTHER_OR_UNKNOWN":1})
+    def test_native_api_no_subscribe_keyword(self):
+        class Native:
+            def get_market_data_ex(self,field_list,stock_list,period,start_time,end_time,count,dividend_type,fill_data):
+                self.args=(field_list,stock_list,period,start_time,end_time,count,dividend_type,fill_data)
+                return {}
+        xt=Native()
+        self.assertEqual(A.read_history(xt,["600001.SH"],"20250101","20250131"),{})
+        self.assertEqual(xt.args,(["time","preClose","suspendFlag"],["600001.SH"],"1d",
+                                  "20250101","20250131",-1,"none",False))
+    def test_resume_day_flag_not_unknown(self):
+        ts=int(datetime(2025,1,2,15,tzinfo=A.L.UTC8).timestamp()*1000)
+        r=A.history_record("600001.SH",Frame([{"time":ts,"preClose":10.,"suspendFlag":-1}]),"20250101","20250131")
+        self.assertEqual(r["counts"]["SUSPEND_FLAG_-1"],1)
+
     def test_absent_cache(self):
         self.assertEqual(A.history_record("600001.SH",None,"20150101","20150131")["rows"],0)
 

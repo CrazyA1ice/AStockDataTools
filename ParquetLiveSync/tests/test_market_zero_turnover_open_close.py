@@ -24,7 +24,7 @@ def fixture():
     rows[-3].update(open=9.96,high=9.96,low=9.96,close=9.96,volume=5.,amount=4980.)
     rows[-1].update(open=9.96,high=9.96,low=9.9,close=9.9)
     ref=dict(open=9.74,high=10.02,low=9.72,close=9.9,volume=352000.,amount=3486564.34)
-    gate=dict(offset_ms=0,volume=dict(factor=100.),amount=dict(factor=1.))
+    gate=dict(offset_ms=0,volume_factor=100.,amount_factor=1.)
     return rows,ref,gate
 
 class OpenCloseTests(unittest.TestCase):

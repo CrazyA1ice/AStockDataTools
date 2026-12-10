@@ -14,7 +14,6 @@ import sys
 import tempfile
 import unittest
 from datetime import date,datetime
-from zoneinfo import ZoneInfo
 
 BASE="028bd5dd4eb421c68ce1d628480fa3b046515cc9"
 NAMES=("verify_materialized_ohlc","normal_qmt_day")
@@ -51,6 +50,7 @@ def main():
         stage=Path(tmp)
         prepared=stage/"update_market.py"
         prepared.write_text(merged,encoding="utf-8")
+        (stage/"market_sources.json").write_bytes((local/"market_sources.json").read_bytes())
         # Make dependencies resolve to installed production modules, not
         # detached worktree pilot data or stale code.
         sys.path[:]=[str(stage),str(local)]+[x for x in sys.path if Path(x or ".").resolve()!=here]
@@ -93,7 +93,9 @@ def main():
                     with os.fdopen(fd,"wb") as f:f.write(prepared.read_bytes());f.flush();os.fsync(f.fileno())
                     if sha(source)!=old_sha:raise RuntimeError("LOCAL_SOURCE_CHANGED")
                     os.replace(tmpname,source)
-                    if sha(source)!=sha(prepared):raise RuntimeError("DEPLOY_SHA_MISMATCH")
+                    if sha(source)!=sha(prepared):
+                        os.replace(backup,source)
+                        raise RuntimeError("DEPLOY_SHA_MISMATCH_ROLLBACK")
                     print("QMT_OPEN_CLOSE_GATE_DEPLOYED="+json.dumps({"sha256":sha(source),"backup":str(backup),"market_files_written":False}),flush=True)
                 finally:
                     if os.path.exists(tmpname):os.unlink(tmpname)

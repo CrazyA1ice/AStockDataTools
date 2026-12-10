@@ -43,7 +43,9 @@ def verifier(local,incoming):
         '    stages = (("TRADE_STATE",)+STAGES if "TRADE_STATE" in run.get("steps_expected", []) or "TRADE_STATE" in raw else STAGES)\n    for stage in stages:\n        item = raw.get(stage)',"report-stage-selection")
     need("len(STAGES)" in report,"report-stage-count")
     report=report.replace("len(STAGES)","len(stages)")
-    report=once(report,'({completed}/4)','({completed}/{len(stages)})',"report-notification-count")
+    if '({completed}/4)' in report:
+        report=once(report,'({completed}/4)','({completed}/{len(stages)})',"report-notification-count")
+    else:need('{completed}/{len(stages)}' in report,"report-notification-count")
     # Only loop through the dynamically selected stages, never change
     # financial routine-continuation or any local quality decision.
     report=once(report,'    for stage in STAGES:\n        item = sections[stage]',
@@ -74,11 +76,16 @@ def main():
     (a.out/name).write_text(merged,encoding="utf-8")
     name2="scheduled-afternoon-update.ps1"
     base=a.out/"base-schedule.ps1"
-    base.write_bytes(subprocess.check_output(["git","-C",str(a.repo),"show",a.base+":ParquetLiveSync/"+name2]))
-    result=subprocess.run(["git","merge-file","-p",str(local/name2),str(base),str(incoming/name2)],capture_output=True)
+    raw=subprocess.check_output(["git","-C",str(a.repo),"show",a.base+":ParquetLiveSync/"+name2])
+    base.write_text(raw.decode("utf-8-sig").replace("\r\n","\n"),encoding="utf-8",newline="\n")
+    left=a.out/"local-schedule.ps1";right=a.out/"incoming-schedule.ps1"
+    left.write_text(source(local/name2),encoding="utf-8",newline="\n")
+    right.write_text(source(incoming/name2),encoding="utf-8",newline="\n")
+    result=subprocess.run(["git","merge-file","-p",str(left),str(base),str(right)],capture_output=True)
     need(result.returncode==0,"schedule-three-way-conflict")
-    (a.out/name2).write_bytes(result.stdout)
-    base.unlink()
+    # Windows PowerShell 5.1 needs BOM for non-ASCII script text.
+    (a.out/name2).write_bytes(b"\xef\xbb\xbf"+result.stdout)
+    for p in (base,left,right):p.unlink()
     for n in ("qmt_daily_trade_state_snapshot.py","run-qmt-daily-state.ps1"):
         target=local/n
         need(not target.exists() or digest(target)==digest(incoming/n),"existing-component:"+n)

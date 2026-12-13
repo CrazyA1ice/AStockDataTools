@@ -92,5 +92,18 @@ class ApplyTests(unittest.TestCase):
             A.swap(self.targets,self.folder,self.entries,lambda:None)
         self.assertEqual(A.sha(self.targets["one"]),self.entries["one"]["old"])
 
+    def test_narrow_transaction_cannot_be_unpinned(self):
+        P=A.P
+        proof=dict(repair_kind=P.NARROW_KIND,month="2026-11",
+            journal_sha256=P.NARROW_NOV_JOURNAL_SHA,patch_receipt_sha256=P.NARROW_NOV_PATCH_SHA,
+            old_minute_sha256=P.NARROW_NOV_OLD_SHA,new_minute_sha256=P.NARROW_NOV_NEW_SHA,
+            day_sha256=P.NARROW_NOV_DAY_SHA,transaction_folder=P.NARROW_NOV_TX,
+            patch_folder=P.NARROW_NOV_PATCH,committed_keys=[["2026-11-25","BJ"+str(i)] for i in range(920001,920144)])
+        self.assertTrue(P.narrow_nov_proof(proof))
+        for key in ("journal_sha256","patch_receipt_sha256","new_minute_sha256","month","transaction_folder"):
+            with self.subTest(key=key):
+                self.assertFalse(P.narrow_nov_proof(dict(proof,**{key:"other"})))
+        self.assertFalse(P.narrow_nov_proof(dict(proof,committed_keys=proof["committed_keys"][:-1])))
+
 if __name__=="__main__":
     unittest.main()

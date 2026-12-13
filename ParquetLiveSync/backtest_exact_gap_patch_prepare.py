@@ -65,6 +65,10 @@ def run(root,work):
                   and keys=={tuple(k) for k in proof["committed_keys"]},"REBASE_SCOPE")
         P.require(not keys&set(committed),"REBASE_DUPLICATE_KEYS")
         for k in keys:committed[k]=(dsha,proof["old_minute_sha256"])
+        if P.narrow_nov_proof(proof):
+            # Narrow-open keys originate in a separate pinned patch, not in
+            # the old strict pilot VERIFIED_PRIVATE_241 receipt population.
+            skipped.update(keys)
         tail=j
     if tail:
         month=tail["month"]

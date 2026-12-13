@@ -70,6 +70,10 @@ def run(root,module,month,limit):
               "OPEN_RECHECK_WORK_SCOPE")
     base=L.storage_root(root);workspace=work.parent/"market_update"
     P.require(U.LIVE.WORK.resolve()==work.parent,"OPEN_RECHECK_CANONICAL_WORK")
+    def daily_priority_window():
+        now=datetime.now(L.UTC8)
+        return (19,25)<=(now.hour,now.minute)<(21,30)
+    P.require(not daily_priority_window(),"OPEN_RECHECK_DAILY_UPDATE_PRIORITY_STOP")
     with U.LIVE.exclusive_writer():
         P.require(not list(workspace.glob("intent-*.json")),"OPEN_RECHECK_PENDING_WRITER_INTENT")
         _,_,jobs,report=P.plan(work)
@@ -109,6 +113,7 @@ def run(root,module,month,limit):
                   "OPEN_RECHECK_CALIBRATION_DRIFT")
         records=[];tables=[]
         for d,s in keys:
+            if daily_priority_window():break
             rec=dict(day=d,symbol=s)
             try:
                 ref=refs.get((d,s));P.require(H.valid(ref or {}),"OPEN_RECHECK_NO_POSITIVE_DAY")
@@ -146,7 +151,8 @@ def run(root,module,month,limit):
         S._save(folder/"receipt.json",doc)
         print("OPEN_CONFLICT_RECHECK_RESULT="+json.dumps(dict(
             **{k:v for k,v in doc.items() if k!="records"},
-            attempted=len(records),still_unresolved=len(records)-len(tables),
+            attempted=len(records),not_attempted_in_selection=len(keys)-len(records),
+            still_unresolved=len(records)-len(tables),
             receipt_path=str(folder/"receipt.json")),sort_keys=True),flush=True)
 
 def main():

@@ -130,13 +130,38 @@ def narrow_nov_proof(proof):
         and proof.get("patch_folder")==NARROW_NOV_PATCH
         and len(proof.get("committed_keys",[]))==NARROW_NOV_COUNT)
 
+NARROW_OCT_JOURNAL_SHA="e310fd13682c476cf8ff76881c0635e49ae195ae6db2c63f1fdc4ae8f75cbd7a"
+NARROW_OCT_PATCH_SHA="38e5183c9bae028a20677195d4db328c22e1d4b33e4b1f51f9cc1570c211fa36"
+NARROW_OCT_OLD_SHA="f6c2a900ac9938645dc4669f663f1f0427b2bcb55822023678e689f35b117348"
+NARROW_OCT_NEW_SHA="c3dfae43bef18052a496ef121cd5bdc8c4b1917266f86e63f1d81b691b61cb94"
+NARROW_OCT_DAY_SHA="a588b0bae2db4c033cbf8c3e91b2dc77e198a47373aa1e72f3acc9189fb9184e"
+NARROW_OCT_TX="exact-append-transaction-20261213-233404-892330"
+NARROW_OCT_PATCH="exact-five-period-patch-20261213-223510-523288"
+NARROW_OCT_COUNT=135
+NARROW_NOV_REBASED_REPORT_SHA="b2fc886ef23fcaeaba84019ddbf5cfd850d399e59bb4a0c87afa032de86258eb"
+
+def narrow_oct_proof(proof):
+    return (proof.get("repair_kind")==NARROW_KIND
+        and proof.get("month")=="2026-10"
+        and proof.get("journal_sha256")==NARROW_OCT_JOURNAL_SHA
+        and proof.get("patch_receipt_sha256")==NARROW_OCT_PATCH_SHA
+        and proof.get("old_minute_sha256")==NARROW_OCT_OLD_SHA
+        and proof.get("new_minute_sha256")==NARROW_OCT_NEW_SHA
+        and proof.get("day_sha256")==NARROW_OCT_DAY_SHA
+        and proof.get("transaction_folder")==NARROW_OCT_TX
+        and proof.get("patch_folder")==NARROW_OCT_PATCH
+        and len(proof.get("committed_keys",[]))==NARROW_OCT_COUNT)
+
+def narrow_history_proof(proof):
+    return narrow_nov_proof(proof) or narrow_oct_proof(proof)
+
 def committed_probe_evidence(report,month,key,classification):
     if classification=="VERIFIED_PRIVATE_241":
         return True
     if not (isinstance(classification,str) and classification.startswith("UNRESOLVED:")
             and classification.endswith("Independent official DAY materialized OHLC discrepancy: open")):
         return False
-    return any(narrow_nov_proof(proof) and proof["month"]==month
+    return any(narrow_history_proof(proof) and proof["month"]==month
                and list(key) in proof["committed_keys"] for proof in rebase_chain(report))
 
 def reviewed_minute_jobs(work,jobs,report):

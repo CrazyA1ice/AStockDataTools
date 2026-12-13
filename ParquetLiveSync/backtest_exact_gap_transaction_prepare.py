@@ -38,6 +38,8 @@ OCT_BASE_NATIVE=89975
 OCT_BASE_ROWS=21685175
 PERIOD_COUNTS={"1min":241,"5min":48,"15min":16,"30min":8,"60min":4}
 FORMAT="backtest_exact_append_transaction_v1"
+NARROW_HISTORY_KIND="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE_HISTORY"
+NARROW_GATE_SHA="d1f57a8b99ba2ae2fecd80c8be0b01bf7bbc50ee4df68ca301e653d1c104efaf"
 
 def validate_scope(doc,month=MONTH):
     P.require(month in (MONTH,OCT,DEC),"MONTH_SCOPE")
@@ -53,6 +55,10 @@ def validate_scope(doc,month=MONTH):
     P.require(set(m["patches"])==set(PERIOD_COUNTS) and set(m["formal_sha256"])==set(PERIOD_COUNTS),"PATCH_PERIOD_SCOPE")
     for p,n in PERIOD_COUNTS.items():
         P.require(m["patches"][p]["rows"]==n*len(keys),"PATCH_ROW_COUNT:"+p)
+    if doc.get("repair_kind")==NARROW_HISTORY_KIND:
+        P.require(month==MONTH and 1<=len(keys)<=143 and doc.get("qmt_download_calls")==0
+                  and doc.get("production_gate_sha256")==NARROW_GATE_SHA,
+                  "NARROW_HISTORY_NOVEMBER_SCOPE")
     if month==DEC:
         P.require(keys=={DEC_KEY} and doc.get("repair_kind")=="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE"
                   and doc.get("qmt_download_calls")==0,"DECEMBER_EXACT_SCOPE")
@@ -118,7 +124,9 @@ def run(root,work,patch_dir,*,month=MONTH):
     P.require(patch_dir.resolve().parent==work.resolve() and patch_dir.name.startswith("exact-five-period-patch-")
               and not patch_dir.is_symlink(),"PATCH_DIR_SCOPE")
     receipt=patch_dir/"receipt.json"
-    m,keys=validate_scope(P.load(receipt),month)
+    patch_doc=P.load(receipt)
+    m,keys=validate_scope(patch_doc,month)
+    narrow=patch_doc.get("repair_kind")==NARROW_HISTORY_KIND
     if month==OCT:
         P.require(patch_dir.name==OCT_PATCH_FOLDER,"OCTOBER_PATCH_FOLDER")
         validate_october(m,keys)
@@ -126,6 +134,10 @@ def run(root,work,patch_dir,*,month=MONTH):
     base=L.storage_root(root)
     workspace=work.parent/"market_update"
     P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
+    if narrow:
+        P.require(N.sha(work.parent.parent/"update_market.py")==NARROW_GATE_SHA
+                  and N.sha(work/"minute-exact-review.json")==patch_doc["minute_report_sha256"],
+                  "NARROW_HISTORY_EVIDENCE_CHANGED")
     state=S.state_for(root,workspace=workspace)
     derived=D._ledger(root,workspace)
     entry=state["periods"]["1min"][month]
@@ -165,6 +177,13 @@ def run(root,work,patch_dir,*,month=MONTH):
             P.require(r.get("quarantined",{}).get(DEC_KEY[1])==DEC_REASON
                       and r.get("date")==DEC_KEY[0]
                       and "DAILY:"+DEC_KEY[0]+":"+r["sha256"] in entry["sources"],"DECEMBER_ORIGINAL_QUARANTINE")
+            U.verify_materialized_ohlc(rows,refs[k],first_traded_open=True)
+        elif narrow:
+            try:U.verify_materialized_ohlc(rows,refs[k])
+            except ValueError as exc:
+                P.require(str(exc)=="Independent official DAY materialized OHLC discrepancy: open",
+                          "NARROW_HISTORY_NOT_OPEN_ONLY:"+str(exc))
+            else:raise ValueError("NARROW_HISTORY_STRICT_NOW_PASSES")
             U.verify_materialized_ohlc(rows,refs[k],first_traded_open=True)
         else:
             U.verify_materialized_ohlc(rows,refs[k])
@@ -230,6 +249,10 @@ def run(root,work,patch_dir,*,month=MONTH):
         if before[k]:B.backup_once(target,backup,before[k])
         entries[k]={"old":before[k],"new":N.sha(files[k]),"backup":str(backup) if before[k] else None}
     P.require(N.sha(receipt)==proof and N.sha(M.month_path(base,"day",month))==day_sha,"EVIDENCE_CHANGED")
+    if narrow:
+        P.require(N.sha(work.parent.parent/"update_market.py")==NARROW_GATE_SHA
+                  and N.sha(work/"minute-exact-review.json")==patch_doc["minute_report_sha256"],
+                  "NARROW_HISTORY_EVIDENCE_CHANGED")
     P.require(all(N.sha(targets[k])==v for k,v in before.items()),"FINAL_SOURCE_CHANGED")
     journal={"format":FORMAT,"root":str(base.resolve()),"month":month,"patch_receipt_sha256":proof,
              "day_sha256":day_sha,"entries":entries,"counts":counts,"stockdays":len(keys),

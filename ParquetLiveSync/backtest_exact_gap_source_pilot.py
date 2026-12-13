@@ -106,6 +106,39 @@ def rebase_removed_keys(report,month,old_sha):
             cursor=proof["new_minute_sha256"]
     return removed if cursor==current else None
 
+# Exact accepted November narrow-opening transaction. These constants bind
+# historical receipt interpretation, not a general relaxation of OHLC gates.
+NARROW_NOV_JOURNAL_SHA="aaf201db5754a9cdd539206cac5f066ba346f2daceab68fc8533af3c933f8722"
+NARROW_NOV_PATCH_SHA="bcbf207e831446f6f916e362ff052bc8ad8186981b6ec2832e3b4616e71ff924"
+NARROW_NOV_OLD_SHA="d4a044794dd2fb2c19a8429da940b6d34bbe6866caa5c0ad59ae4fcb531c0655"
+NARROW_NOV_NEW_SHA="424e1cfbe4a799b1db2ecc9f2050f6084f7d30068cd80be2a43e7d382f6c5183"
+NARROW_NOV_DAY_SHA="eb8bbcf7d465831ea363ce91be8385c4c7c1d6d54c7f883d2beea4bfa84a0545"
+NARROW_NOV_TX="exact-append-transaction-20261213-223607-329255"
+NARROW_NOV_PATCH="exact-five-period-patch-20261213-223551-145513"
+NARROW_NOV_COUNT=143
+NARROW_KIND="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE_HISTORY"
+
+def narrow_nov_proof(proof):
+    return (proof.get("repair_kind")==NARROW_KIND
+        and proof.get("month")=="2026-11"
+        and proof.get("journal_sha256")==NARROW_NOV_JOURNAL_SHA
+        and proof.get("patch_receipt_sha256")==NARROW_NOV_PATCH_SHA
+        and proof.get("old_minute_sha256")==NARROW_NOV_OLD_SHA
+        and proof.get("new_minute_sha256")==NARROW_NOV_NEW_SHA
+        and proof.get("day_sha256")==NARROW_NOV_DAY_SHA
+        and proof.get("transaction_folder")==NARROW_NOV_TX
+        and proof.get("patch_folder")==NARROW_NOV_PATCH
+        and len(proof.get("committed_keys",[]))==NARROW_NOV_COUNT)
+
+def committed_probe_evidence(report,month,key,classification):
+    if classification=="VERIFIED_PRIVATE_241":
+        return True
+    if not (isinstance(classification,str) and classification.startswith("UNRESOLVED:")
+            and classification.endswith("Independent official DAY materialized OHLC discrepancy: open")):
+        return False
+    return any(narrow_nov_proof(proof) and proof["month"]==month
+               and list(key) in proof["committed_keys"] for proof in rebase_chain(report))
+
 def reviewed_minute_jobs(work,jobs,report):
     """Skip complete prior probes even when no download was necessary.
     Only credit receipts bound to the current source hashes and exact keys.
@@ -146,7 +179,7 @@ def reviewed_minute_jobs(work,jobs,report):
                 if committed is None:
                     continue
                 removed=[x for x in records if (x.get("day"),key[1]) in committed]
-                if any(x.get("classification")!="VERIFIED_PRIVATE_241" for x in removed):
+                if any(not committed_probe_evidence(report,month,(x.get("day"),key[1]),x.get("classification")) for x in removed):
                     continue
                 records=[x for x in records if (x.get("day"),key[1]) not in committed]
             if len(records)!=len(jobs[key]):

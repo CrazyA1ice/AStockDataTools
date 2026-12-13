@@ -118,13 +118,13 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
     patch_doc=P.load(pp)
     m,keys=T.validate_scope(patch_doc,month)
     if patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND:
-        P.require(P.narrow_nov_proof(dict(repair_kind=P.NARROW_KIND,month=month,
+        P.require(P.narrow_history_proof(dict(repair_kind=P.NARROW_KIND,month=month,
                   journal_sha256=journal_sha,patch_receipt_sha256=patch_sha,
                   old_minute_sha256=doc["entries"]["1min"]["old"],
                   new_minute_sha256=doc["entries"]["1min"]["new"],day_sha256=m["day_sha256"],
                   transaction_folder=folder.name,patch_folder=patch_dir.name,
                   committed_keys=[list(k) for k in sorted(keys)])),"NARROW_HISTORY_OWNER_PIN")
-    if month==T.OCT:
+    if month==T.OCT and patch_doc.get("repair_kind")!=T.NARROW_HISTORY_KIND:
         P.require(journal_sha==OCT_JOURNAL_SHA and folder.name==OCT_TRANSACTION_FOLDER
                   and patch_dir.name==T.OCT_PATCH_FOLDER,"OCTOBER_OWNER_PIN")
         T.validate_october(m,keys)
@@ -177,13 +177,21 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
                   "NARROW_HISTORY_PRODUCTION_GATE_CHANGED")
         report_path=work/"minute-exact-review.json"
         _,_,jobs,report=P.plan(work)
-        if sha(report_path)==patch_doc["minute_report_sha256"]:
+        current_report_sha=sha(report_path)
+        original_report_sha=patch_doc["minute_report_sha256"]
+        if month==T.OCT:
+            P.require(any(P.narrow_nov_proof(p) for p in P.rebase_chain(report)),
+                      "NARROW_OCTOBER_NOVEMBER_REBASE_REQUIRED")
+            P.require(sha(work/("minute-exact-review-pre-append-"+original_report_sha+".json"))==original_report_sha,
+                      "NARROW_OCTOBER_ORIGINAL_REPORT_CHANGED")
+        expected_report_sha=P.NARROW_NOV_REBASED_REPORT_SHA if month==T.OCT else original_report_sha
+        if current_report_sha==expected_report_sha:
             classes=C.classify_keys(work,jobs,report)
             P.require(keys=={k for k,v in classes.items() if k[0][:7]==month and v=="OPEN_PRICE_CONFLICT"},
                       "NARROW_HISTORY_EXACT_CLASSIFICATION_SCOPE")
         else:
             P.require(all(v=="NEW" for v in states.values())
-                      and any(P.narrow_nov_proof(p) and {tuple(k) for k in p["committed_keys"]}==keys
+                      and any(P.narrow_history_proof(p) and {tuple(k) for k in p["committed_keys"]}==keys
                               for p in P.rebase_chain(report)),"NARROW_HISTORY_REPORT_CHANGED")
         refs,actual_day=M.day_rows(base,month)
         P.require(actual_day==day_sha,"NARROW_HISTORY_DAY_CHANGED")
@@ -235,6 +243,14 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
         staged=S._json(folder/"minute_ledger.json")["periods"]["1min"][month]
         P.require(S.accepted_historical_contract(month,staged)
                   and staged["sha256"]==doc["entries"]["1min"]["new"],"OCTOBER_STAGED_CONTRACT")
+        if narrow:
+            legacy=set(S.OCT_LEGACY_EXCEPTIONS)
+            before=M.minute_groups(folder/"backups"/"1min.parquet",legacy)
+            after=M.minute_groups(folder/"1min.parquet",legacy)
+            P.require(set(before)==set(after)==legacy
+                      and all(len(before[k])==len(after[k])==240
+                              and sorted(before[k],key=lambda r:r["ts"])==sorted(after[k],key=lambda r:r["ts"])
+                              for k in legacy),"NARROW_OCTOBER_LEGACY_CHANGED")
         # A detached worktree is not the scheduled runner. Require the exact
         # production module bytes before any October swap.
         production=work.parent.parent/"market_month_storage.py"

@@ -117,6 +117,8 @@ def run(root,module,month,limit):
             residual_counts=dict(counts),previous_rechecks=len(done),selected=len(keys),
             formal_market_files_written=False,qmt_download_calls=0),sort_keys=True),flush=True)
         if not keys:return 0
+        P.require(not any(M.minute_groups(minute_file,set(keys)).values()),
+                  "OPEN_RECHECK_KEY_ALREADY_PRESENT")
         refs,actual_day=M.day_rows(base,month)
         P.require(actual_day==day_sha,"OPEN_RECHECK_DAY_CHANGED")
         calibration=S._json(U.P.BASE/"calibration"/"latest.json")

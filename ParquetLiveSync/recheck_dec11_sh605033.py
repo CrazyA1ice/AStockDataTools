@@ -8,7 +8,7 @@ no inference of suspension, no replacement of the original daily receipt.
 from datetime import date,datetime
 import argparse,json,os,sys
 from pathlib import Path
-from recheck_exact_open_conflicts import daily_priority_window
+from recheck_exact_open_conflicts import daily_priority_window,GATE_SHA
 import backtest_exact_gap_source_pilot as P
 
 DAY=date(2026,12,11)
@@ -110,6 +110,7 @@ def run(root,module,allow_download):
             U.P.sha_bytes(U.P.canonical(calibration))==state["qmt_calibration_sha256"],
             "DEC11_CALIBRATION_DRIFT")
         gate_sha=L.hash_file(Path(U.__file__))
+        require(gate_sha==GATE_SHA,"DEC11_DEPLOYED_GATE_CHANGED")
         if daily_priority_window():
             emit("DAILY_UPDATE_PRIORITY_WINDOW",qmt_download_calls=0);return 75
         intent=work/"dec11-sh605033-1min-download-once.json"

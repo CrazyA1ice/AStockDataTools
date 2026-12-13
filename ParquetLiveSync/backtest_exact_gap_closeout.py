@@ -44,7 +44,7 @@ def classify_keys(work,jobs,report):
             if removed is None:continue
             records=job.get("records",[])
             if job.get("target_days")!=len(records) or len({x.get("day") for x in records})!=len(records):continue
-            if any((x.get("day"),s) in removed and x.get("classification")!="VERIFIED_PRIVATE_241" for x in records):continue
+            if any((x.get("day"),s) in removed and not P.committed_probe_evidence(report,m,(x.get("day"),s),x.get("classification")) for x in records):continue
             remaining=[x for x in records if (x.get("day"),s) not in removed]
             if {x.get("day") for x in remaining}!={str(d) for d in jobs[key]}:continue
             if any(not isinstance(x.get("classification"),str) or not (x["classification"]=="VERIFIED_PRIVATE_241" or x["classification"].startswith("UNRESOLVED:")) for x in remaining):continue

@@ -14,7 +14,7 @@ import backtest_exact_gap_source_pilot as P
 import backtest_exact_gap_transaction_apply as A
 import backtest_exact_gap_transaction_prepare as T
 
-def rebase(doc,keys,old_sha,new_sha,day_sha,*,journal_sha=A.JOURNAL_SHA,patch_sha=A.PATCH_SHA,transaction_folder=A.TRANSACTION_FOLDER,patch_folder=A.PATCH_FOLDER,month=T.MONTH):
+def rebase(doc,keys,old_sha,new_sha,day_sha,*,journal_sha=A.JOURNAL_SHA,patch_sha=A.PATCH_SHA,transaction_folder=A.TRANSACTION_FOLDER,patch_folder=A.PATCH_FOLDER,month=T.MONTH,repair_kind=None):
     P.require(month in (T.MONTH,T.OCT),"REBASE_MONTH")
     doc=copy.deepcopy(doc)
     r=doc["report"]
@@ -33,6 +33,9 @@ def rebase(doc,keys,old_sha,new_sha,day_sha,*,journal_sha=A.JOURNAL_SHA,patch_sh
         previous=[{**legacy,"transaction_folder":A.TRANSACTION_FOLDER,"patch_folder":A.PATCH_FOLDER}] if legacy else []
     P.require(isinstance(previous,list),"REBASE_CHAIN_TYPE")
     proof.update(transaction_folder=transaction_folder,patch_folder=patch_folder)
+    if repair_kind is not None:
+        proof['repair_kind']=repair_kind
+        P.require(P.narrow_nov_proof(proof),"REBASE_NARROW_EXACT_PIN")
     month_chain=[p for p in previous if p["month"]==month]
     if source==new_sha:
         P.require(month_chain and month_chain[-1]==proof and all(
@@ -48,6 +51,9 @@ def rebase(doc,keys,old_sha,new_sha,day_sha,*,journal_sha=A.JOURNAL_SHA,patch_sh
                   and (x.get("bj_history_window") or x.get("prior_nine")),"REBASE_NOT_ABSENT:"+str(k))
         x.update(classification="FULL_241_DAY_MATCH",rows=241,
                  exact_append_journal_sha256=journal_sha)
+        if repair_kind is not None:
+            x.update(exact_append_repair_kind=repair_kind,
+                     day_open_comparison="FIRST_TRADED_MINUTE_WITHIN_OFFICIAL_DAY_ENVELOPE")
     r["minute_sha256"][month]=new_sha
     r["exact_append_rebases"]=previous+[proof]
     # Preserve the original first-batch field for old readers.
@@ -107,7 +113,12 @@ def run(root,work,*,folder=None,patch_dir=None,journal_sha=None):
     other=T.OCT if month==T.MONTH else T.MONTH
     P.require(A.sha(M.month_path(base,"1min",other))==original["report"]["minute_sha256"][other]
               and A.sha(M.month_path(base,"day",other))==original["report"]["day_sha256"][other],"OTHER_MONTH_DRIFT")
-    updated=rebase(original,keys,old,new,day_sha,journal_sha=journal_sha,patch_sha=patch_sha,transaction_folder=folder.name,patch_folder=patch_dir.name,month=month)
+    patch_doc=P.load(patch_dir/"receipt.json")
+    repair_kind=P.NARROW_KIND if patch_doc.get("repair_kind")==P.NARROW_KIND else None
+    if repair_kind:
+        P.require(done.get("repair_kind")==repair_kind and done.get("repaired_keys")==[list(k) for k in sorted(keys)],
+                  "REBASE_NARROW_COMPLETION_SCOPE")
+    updated=rebase(original,keys,old,new,day_sha,journal_sha=journal_sha,patch_sha=patch_sha,transaction_folder=folder.name,patch_folder=patch_dir.name,month=month,repair_kind=repair_kind)
     if updated!=original:
         backup=work/("minute-exact-review-pre-append-"+A.sha(report)+".json")
         if not backup.exists():

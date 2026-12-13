@@ -85,5 +85,25 @@ class RebaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"REBASE_NOT_ABSENT"):
             R.rebase(d,{("2026-11-25","BJ920000")},"old","new","day")
 
+    def test_narrow_rebase_exact_pin_and_advisory(self):
+        P=R.P
+        keys={("2026-11-25","BJ"+str(i).zfill(6)) for i in range(920001,920144)}
+        d=self.doc()
+        d["report"]["day_sha256"]["2026-11"]=P.NARROW_NOV_DAY_SHA
+        d["report"]["minute_sha256"]["2026-11"]=P.NARROW_NOV_OLD_SHA
+        d["records"]=[dict(day=k[0],symbol=k[1],classification="ABSENT",rows=0,
+                           formal_day_positive=True,bj_history_window=True) for k in sorted(keys)]
+        kwargs=dict(journal_sha=P.NARROW_NOV_JOURNAL_SHA,patch_sha=P.NARROW_NOV_PATCH_SHA,
+                    transaction_folder=P.NARROW_NOV_TX,patch_folder=P.NARROW_NOV_PATCH,
+                    repair_kind=P.NARROW_KIND)
+        out=R.rebase(d,keys,P.NARROW_NOV_OLD_SHA,P.NARROW_NOV_NEW_SHA,P.NARROW_NOV_DAY_SHA,**kwargs)
+        self.assertTrue(P.narrow_nov_proof(out["report"]["exact_append_rebases"][0]))
+        self.assertTrue(all(r["day_open_comparison"]=="FIRST_TRADED_MINUTE_WITHIN_OFFICIAL_DAY_ENVELOPE"
+                            for r in out["records"]))
+        self.assertEqual(R.rebase(out,keys,P.NARROW_NOV_OLD_SHA,P.NARROW_NOV_NEW_SHA,P.NARROW_NOV_DAY_SHA,**kwargs),out)
+        kwargs["patch_sha"]="wrong"
+        with self.assertRaisesRegex(ValueError,"REBASE_NARROW_EXACT_PIN"):
+            R.rebase(d,keys,P.NARROW_NOV_OLD_SHA,P.NARROW_NOV_NEW_SHA,P.NARROW_NOV_DAY_SHA,**kwargs)
+
 if __name__=="__main__":
     unittest.main()

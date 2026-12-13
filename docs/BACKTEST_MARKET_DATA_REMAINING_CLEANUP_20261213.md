@@ -36,3 +36,10 @@
 用户固定提交 ae4815a58eaf6d69a6ff6d84dae5ab83f6206a8c，6项 SH605033 专项测试全部通过（0.037s）。真实 CLI 明确返回 DAILY_UPDATE_PRIORITY_WINDOW，0 次下载、无正式文件写入；由于未进入生产读取阶段，不能判断缓存是否为空、能否恢复或已有候选。保留保护期，不因连续延期放宽准入条件。不需再次 fetch、创建 worktree 或重复已通过的测试；用该已验收 checkout 直接执行保护期外的精确单日恢复及10/11月各20键复查。
 
 保护期内可独立读取既有 work/qmt_extra/financial-cache-progress.json，不调用 QMT、不清理队列。已检查 qmt_extra_financial_cache_import.py 的状态契约：pending 每个证券含 reason/asof/detail/attempts，合法原因仅 NO_CACHE、SOURCE_HISTORY_CONFLICT、CACHE_DECODE_ERROR。按 reason 聚合、查看每类少量明细，区分源历史修订、无缓存和解码问题；待审330是12月12日快照，不当作当前必然计数。现有 mass history conflict guard 不放宽。取得实际分类之前不安排财务重新下载、批量接纳或修改历史版本。仍以 AStockDataTools 正式行情清洗为主线。
+
+
+## 12月13日财务待审实际分类
+
+用户读取原状态：daily_date=2026-12-13，daily_cursor=301682.SZ，daily_sweep_start=2026-11-19，daily_sweep_reached_end=false，pending_retry_cursor=688259.SH；389个待审，比12月12日330增加59。其中388 SOURCE_HISTORY_CONFLICT（99.74%），1 CACHE_DECODE_ERROR（688259.SH，6次尝试），NO_CACHE为0。已展示的历史冲突样本为Top10Holder四只、Top10FlowHolder一只，removed_or_revised=1；不代表其余383只均属这两表。当前严格 _plan_symbol 按九表顺序在第一冲突停止；_prior_rows 比较所有选中历史版本的多重集合并集，故单个旧版本缺失或修订即可阻止全证券提交。这是源历史冲突保护，不是下载失败。暂不修改该保护、不扩展既有Capital字段例外到股东表、不重复尝试688259。最新行情重查仍在保护时段延期，未获取任何真实候选。
+
+新增 diagnose_financial_pending_fields.py：默认 sample-per-table=0 仅从既有状态JSON统计全部原因及首个报告冲突表、记录源SHA；不导入QMT。可选每股东表至多3只、合计6只精确样本，在保护期外利用现有生产 _worker_batch(mode=cache) 读取，不下载；复用 _prior_rows/_rows 核对全部九表，报告多重集合缺失/新增与唯一互相匹配的一字段差异，歧义不归并，比较预算10000行对。不把字段相似视为语义等价，不批准历史修订，不写正式快照或待审状态；使用正式锁及私有临时目录，重查状态未变。新增6项逻辑测试，未在Windows运行；实际字段差异仍未知。后续以表分布和真实字段证据选择修复，保持原始历史快照。先完成最新行情与历史分钟复查再执行缓存样本；保护期内只执行状态分类。

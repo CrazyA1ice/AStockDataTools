@@ -130,6 +130,9 @@ def run(root,work,patch_dir,*,month=MONTH):
     patch_doc=P.load(receipt)
     m,keys=validate_scope(patch_doc,month)
     narrow=patch_doc.get("repair_kind")==NARROW_HISTORY_KIND
+    if narrow:
+        from recheck_exact_open_conflicts import daily_priority_window
+        P.require(not daily_priority_window(),"NARROW_HISTORY_DAILY_UPDATE_PRIORITY_STOP")
     if month==OCT and not narrow:
         P.require(patch_dir.name==OCT_PATCH_FOLDER,"OCTOBER_PATCH_FOLDER")
         validate_october(m,keys)

@@ -35,7 +35,7 @@ def rebase(doc,keys,old_sha,new_sha,day_sha,*,journal_sha=A.JOURNAL_SHA,patch_sh
     proof.update(transaction_folder=transaction_folder,patch_folder=patch_folder)
     if repair_kind is not None:
         proof['repair_kind']=repair_kind
-        P.require(P.narrow_nov_proof(proof),"REBASE_NARROW_EXACT_PIN")
+        P.require(P.narrow_history_proof(proof),"REBASE_NARROW_EXACT_PIN")
     month_chain=[p for p in previous if p["month"]==month]
     if source==new_sha:
         P.require(month_chain and month_chain[-1]==proof and all(

@@ -9,7 +9,7 @@ A private candidate is NOT an approved patch or a committed stock-day.
 from __future__ import annotations
 import argparse
 from collections import Counter
-from datetime import date,datetime
+from datetime import date,datetime,timedelta,timezone
 import json
 from pathlib import Path
 import sys
@@ -49,7 +49,22 @@ def narrow_replay(U,raw,code,day,ref,calibration,bj_gate):
     U.verify_materialized_ohlc(rows,ref,first_traded_open=True)
     return table,notes[0]
 
+def daily_priority_window(now=None):
+    china=timezone(timedelta(hours=8))
+    now=datetime.now(china) if now is None else now.astimezone(china)
+    return (19,25)<=(now.hour,now.minute)<(21,30)
+
+def defer_for_daily_update(month):
+    print("OPEN_CONFLICT_RECHECK_DEFERRED="+json.dumps(dict(
+        status="DAILY_UPDATE_PRIORITY_WINDOW",month=month,attempted=0,
+        private_candidates=0,formal_market_files_written=False,qmt_download_calls=0),
+        sort_keys=True),flush=True)
+    return 75
+
 def run(root,module,month,limit):
+    P.require(month in MONTHS and type(limit) is int and 1<=limit<=30,"OPEN_RECHECK_SCOPE")
+    # Before importing any market/QMT component, avoid the scheduled run.
+    if daily_priority_window():return defer_for_daily_update(month)
     import pyarrow as pa
     import pyarrow.parquet as pq
     # Production module contains the exact, previously deployed opening fix.
@@ -70,10 +85,7 @@ def run(root,module,month,limit):
               "OPEN_RECHECK_WORK_SCOPE")
     base=L.storage_root(root);workspace=work.parent/"market_update"
     P.require(U.LIVE.WORK.resolve()==work.parent,"OPEN_RECHECK_CANONICAL_WORK")
-    def daily_priority_window():
-        now=datetime.now(L.UTC8)
-        return (19,25)<=(now.hour,now.minute)<(21,30)
-    P.require(not daily_priority_window(),"OPEN_RECHECK_DAILY_UPDATE_PRIORITY_STOP")
+    if daily_priority_window():return defer_for_daily_update(month)
     with U.LIVE.exclusive_writer():
         P.require(not list(workspace.glob("intent-*.json")),"OPEN_RECHECK_PENDING_WRITER_INTENT")
         _,_,jobs,report=P.plan(work)
@@ -104,7 +116,7 @@ def run(root,module,month,limit):
         print("OPEN_CONFLICT_RECHECK_PLAN="+json.dumps(dict(month=month,
             residual_counts=dict(counts),previous_rechecks=len(done),selected=len(keys),
             formal_market_files_written=False,qmt_download_calls=0),sort_keys=True),flush=True)
-        if not keys:return
+        if not keys:return 0
         refs,actual_day=M.day_rows(base,month)
         P.require(actual_day==day_sha,"OPEN_RECHECK_DAY_CHANGED")
         calibration=S._json(U.P.BASE/"calibration"/"latest.json")
@@ -154,6 +166,7 @@ def run(root,module,month,limit):
             attempted=len(records),not_attempted_in_selection=len(keys)-len(records),
             still_unresolved=len(records)-len(tables),
             receipt_path=str(folder/"receipt.json")),sort_keys=True),flush=True)
+        return 75 if len(records)<len(keys) else 0
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -162,6 +175,6 @@ def main():
     p.add_argument("--month",choices=MONTHS,required=True)
     p.add_argument("--max-keys",type=int,default=20)
     a=p.parse_args()
-    run(a.root,a.module,a.month,a.max_keys)
+    return run(a.root,a.module,a.month,a.max_keys)
 
-if __name__=="__main__":main()
+if __name__=="__main__":sys.exit(main())

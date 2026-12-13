@@ -40,6 +40,9 @@ PERIOD_COUNTS={"1min":241,"5min":48,"15min":16,"30min":8,"60min":4}
 FORMAT="backtest_exact_append_transaction_v1"
 NARROW_HISTORY_KIND="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE_HISTORY"
 NARROW_GATE_SHA="d1f57a8b99ba2ae2fecd80c8be0b01bf7bbc50ee4df68ca301e653d1c104efaf"
+NARROW_OCT_PATCH_FOLDER="exact-five-period-patch-20261213-223510-523288"
+NARROW_OCT_PATCH_SHA="38e5183c9bae028a20677195d4db328c22e1d4b33e4b1f51f9cc1570c211fa36"
+NARROW_OCT_STOCKDAYS=135
 
 def validate_scope(doc,month=MONTH):
     P.require(month in (MONTH,OCT,DEC),"MONTH_SCOPE")
@@ -56,9 +59,9 @@ def validate_scope(doc,month=MONTH):
     for p,n in PERIOD_COUNTS.items():
         P.require(m["patches"][p]["rows"]==n*len(keys),"PATCH_ROW_COUNT:"+p)
     if doc.get("repair_kind")==NARROW_HISTORY_KIND:
-        P.require(month==MONTH and 1<=len(keys)<=143 and doc.get("qmt_download_calls")==0
+        P.require(((month==MONTH and 1<=len(keys)<=143) or (month==OCT and len(keys)==NARROW_OCT_STOCKDAYS)) and doc.get("qmt_download_calls")==0
                   and doc.get("production_gate_sha256")==NARROW_GATE_SHA,
-                  "NARROW_HISTORY_NOVEMBER_SCOPE")
+                  "NARROW_HISTORY_MONTH_SCOPE")
     if month==DEC:
         P.require(keys=={DEC_KEY} and doc.get("repair_kind")=="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE"
                   and doc.get("qmt_download_calls")==0,"DECEMBER_EXACT_SCOPE")
@@ -127,25 +130,54 @@ def run(root,work,patch_dir,*,month=MONTH):
     patch_doc=P.load(receipt)
     m,keys=validate_scope(patch_doc,month)
     narrow=patch_doc.get("repair_kind")==NARROW_HISTORY_KIND
-    if month==OCT:
+    if month==OCT and not narrow:
         P.require(patch_dir.name==OCT_PATCH_FOLDER,"OCTOBER_PATCH_FOLDER")
         validate_october(m,keys)
     proof=N.sha(receipt)
+    if month==OCT and narrow:
+        P.require(patch_dir.name==NARROW_OCT_PATCH_FOLDER and proof==NARROW_OCT_PATCH_SHA
+                  and m["day_sha256"]==OCT_DAY_SHA,"NARROW_OCTOBER_EXACT_PATCH_PIN")
     base=L.storage_root(root)
     workspace=work.parent/"market_update"
     P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
+    report_path=work/"minute-exact-review.json"
+    report_at_start=N.sha(report_path) if narrow else None
     if narrow:
         P.require(N.sha(work.parent.parent/"update_market.py")==NARROW_GATE_SHA
-                  and N.sha(work/"minute-exact-review.json")==patch_doc["minute_report_sha256"],
-                  "NARROW_HISTORY_EVIDENCE_CHANGED")
+                  and N.sha(Path(U.__file__))==NARROW_GATE_SHA,"NARROW_HISTORY_GATE_CHANGED")
+        if month==OCT:
+            # The November transaction must have committed and rebased first:
+            # both months share minute/derived ledger files. Bind the old
+            # October patch to its original immutable report backup, then
+            # verify current October scope against the rebased report.
+            import backtest_exact_gap_closeout as C
+            _,_,jobs,r=P.plan(work)
+            P.require(any(P.narrow_nov_proof(p) for p in P.rebase_chain(r))
+                      and r["day_sha256"][month]==m["day_sha256"]
+                      and r["minute_sha256"][month]==m["formal_sha256"]["1min"],
+                      "NARROW_OCTOBER_AFTER_NOVEMBER_REBASE")
+            old_report=work/("minute-exact-review-pre-append-"+patch_doc["minute_report_sha256"]+".json")
+            P.require(N.sha(old_report)==patch_doc["minute_report_sha256"],"NARROW_OCTOBER_ORIGINAL_REPORT")
+            classes=C.classify_keys(work,jobs,r)
+            P.require(keys=={k for k,v in classes.items() if k[0][:7]==month and v=="OPEN_PRICE_CONFLICT"},
+                      "NARROW_OCTOBER_EXACT_SCOPE")
+        else:
+            P.require(report_at_start==patch_doc["minute_report_sha256"],"NARROW_HISTORY_EVIDENCE_CHANGED")
     state=S.state_for(root,workspace=workspace)
     derived=D._ledger(root,workspace)
     entry=state["periods"]["1min"][month]
     if month==OCT:
         P.require(entry.get("minute_grid_contract")==S.PAID_241_OCT_EXCEPTION_CONTRACT
-                  and S.accepted_historical_contract(month,entry)
-                  and entry["rows"]==OCT_BASE_ROWS and entry["native_241_stockdays"]==OCT_BASE_NATIVE
-                  and "october_exact_append" not in entry,"OCTOBER_LEGACY_CONTRACT")
+                  and S.accepted_historical_contract(month,entry),"OCTOBER_LEGACY_CONTRACT")
+        if narrow:
+            P.require(entry["sha256"]==S.OCT_EXACT_APPEND_NEW_SHA
+                      and entry["rows"]==OCT_BASE_ROWS+241*OCT_STOCKDAYS
+                      and entry["native_241_stockdays"]==OCT_BASE_NATIVE+OCT_STOCKDAYS
+                      and "october_exact_append" in entry and "october_narrow_open_append" not in entry,
+                      "NARROW_OCTOBER_FIRST_APPEND_REQUIRED")
+        else:
+            P.require(entry["rows"]==OCT_BASE_ROWS and entry["native_241_stockdays"]==OCT_BASE_NATIVE
+                      and "october_exact_append" not in entry,"OCTOBER_ORIGINAL_APPEND_SCOPE")
         P.require(not keys&set(S.OCT_LEGACY_EXCEPTIONS),"OCTOBER_LEGACY_KEY_COLLISION")
     else:
         P.require(entry.get("minute_grid_contract")==S.PAID_241_CONTRACT,"MINUTE_CONTRACT")
@@ -225,13 +257,16 @@ def run(root,work,patch_dir,*,month=MONTH):
                   and all(len(original[k])==len(staged[k])==240 for k in legacy)
                   and all(sorted(original[k],key=lambda r:r["ts"])==sorted(staged[k],key=lambda r:r["ts"])
                           for k in legacy),"OCTOBER_LEGACY_VALUES_CHANGED")
-        P.require(new_entry["rows"]==OCT_BASE_ROWS+241*len(keys),"OCTOBER_ROW_CONSERVATION")
-        new_entry.update(native_241_stockdays=OCT_BASE_NATIVE+len(keys),
-                         previous_sha256=entry["previous_sha256"],backup=entry.get("backup"),
-                         october_exact_append={"format":"october_exact_append_v1",
+        P.require(new_entry["rows"]==entry["rows"]+241*len(keys),"OCTOBER_ROW_CONSERVATION")
+        new_entry.update(native_241_stockdays=entry["native_241_stockdays"]+len(keys),
+                         previous_sha256=entry["previous_sha256"],backup=entry.get("backup"))
+        proof_field="october_narrow_open_append" if narrow else "october_exact_append"
+        new_entry[proof_field]={"format":proof_field+"_v1",
                             "base_sha256":before["1min"],"new_sha256":new_entry["sha256"],
                             "patch_receipt_sha256":proof,"stockdays":len(keys),
-                            "backup":str(backups/"1min.parquet")})
+                            "backup":str(backups/"1min.parquet")}
+        if narrow:
+            P.require(new_entry["october_exact_append"]==entry["october_exact_append"],"OCTOBER_FIRST_PROOF_CHANGED")
         print("OCTOBER_LEGACY_PRESERVED="+json.dumps({"stockdays":len(legacy),"rows":240*len(legacy),
               "native_241_stockdays":new_entry["native_241_stockdays"],"total_rows":new_entry["rows"],
               "production_guard_required":True},sort_keys=True),flush=True)
@@ -251,7 +286,7 @@ def run(root,work,patch_dir,*,month=MONTH):
     P.require(N.sha(receipt)==proof and N.sha(M.month_path(base,"day",month))==day_sha,"EVIDENCE_CHANGED")
     if narrow:
         P.require(N.sha(work.parent.parent/"update_market.py")==NARROW_GATE_SHA
-                  and N.sha(work/"minute-exact-review.json")==patch_doc["minute_report_sha256"],
+                  and N.sha(report_path)==report_at_start,
                   "NARROW_HISTORY_EVIDENCE_CHANGED")
     P.require(all(N.sha(targets[k])==v for k,v in before.items()),"FINAL_SOURCE_CHANGED")
     journal={"format":FORMAT,"root":str(base.resolve()),"month":month,"patch_receipt_sha256":proof,

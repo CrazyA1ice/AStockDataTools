@@ -11,13 +11,31 @@ import hashlib,json,re,sys,tempfile
 from pathlib import Path
 from recheck_exact_open_conflicts import daily_priority_window
 
-TABLES=("Top10Holder","Top10FlowHolder")
+TABLES=("Capital","Top10Holder","Top10FlowHolder","HolderNum")
 REASONS=("NO_CACHE","SOURCE_HISTORY_CONFLICT","CACHE_DECODE_ERROR")
+
+def capital_reason(row):
+    match=re.search(r"\bscoped_m_quarter_proof=([A-Z_]+)",row.get("detail",""))
+    return match.group(1) if match else "NO_RECORDED_SCOPED_PROOF"
+
+def select_samples(groups,state,limit):
+    """Include every known conflict table; prioritize distinct Capital proofs."""
+    selected=[]
+    for table in TABLES:
+        codes=sorted(groups.get(table,[]))
+        if table=="Capital":
+            buckets=defaultdict(list)
+            for code in codes:buckets[capital_reason(state["pending"][code])].append(code)
+            codes=[]
+            for i in range(max((len(v) for v in buckets.values()),default=0)):
+                codes.extend(v[i] for _,v in sorted(buckets.items(),key=lambda kv:(-len(kv[1]),kv[0])) if i<len(v))
+        selected.extend(codes[:limit])
+    return selected
 
 def summarize(state):
     if state.get("format")!="qmt_financial_cache_import_v1" or not isinstance(state.get("pending"),dict):
         raise ValueError("PENDING_LEDGER_FORMAT")
-    counts=Counter();tables=Counter();groups=defaultdict(list)
+    counts=Counter();tables=Counter();groups=defaultdict(list);capital=Counter()
     for code,row in sorted(state["pending"].items()):
         if not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",code) or row.get("reason") not in REASONS:
             raise ValueError("PENDING_LEDGER_ENTRY")
@@ -26,8 +44,10 @@ def summarize(state):
             match=re.search(r"\btable=([A-Za-z0-9_]+)",row.get("detail",""))
             table=match.group(1) if match else "UNSPECIFIED"
             tables[table]+=1;groups[table].append(code)
+            if table=="Capital":capital[capital_reason(row)]+=1
     return dict(pending_total=sum(counts.values()),reason_counts=dict(counts),
         first_reported_conflict_table_counts=dict(tables),
+        capital_reported_proof_counts=dict(capital),
         daily_date=state.get("daily_date"),daily_cursor=state.get("daily_cursor"),
         first_conflict_not_all_tables=True),groups
 
@@ -98,7 +118,8 @@ def main():
         raise ValueError("PRODUCTION_MODULE_SCOPE")
     extra=E._storage(a.root)
     if state.get("root")!=str(extra.resolve()):raise ValueError("PENDING_ROOT_MISMATCH")
-    selected=sorted({s for t in TABLES for s in groups[t][:a.sample_per_table]})
+    from qmt_capital_semantic_proof import prove_historical_union
+    selected=select_samples(groups,state,a.sample_per_table)
     completed=0
     with E.LIVE.exclusive_writer(),tempfile.TemporaryDirectory(prefix="finance-field-review-") as tmp:
         if path.read_bytes()!=body:raise ValueError("PENDING_LEDGER_CHANGED")
@@ -113,10 +134,22 @@ def main():
                 emit("FINANCIAL_FIELD_SAMPLE",dict(symbol=code,status="NO_CACHE"));completed+=1;continue
             details={}
             for table in E.FIN_TABLES:
-                _,saved=F._prior_rows(extra,code,table)
-                result=difference(saved or Counter(),F._rows(present[code][table]))
-                if result["removed_or_revised"]:details[table]=result
+                old_date,saved=F._prior_rows(extra,code,table)
+                saved=saved or Counter()
+                fresh=present[code][table]
+                current=F._rows(fresh)
+                result=difference(saved,current)
+                if result["removed_or_revised"]:
+                    result["latest_saved_asof"]=old_date
+                    if old_date is not None:
+                        latest=E._financial_snapshot_rows(extra,code,table,old_date)
+                        if latest is None:raise ValueError("MISSING_LATEST_SNAPSHOT")
+                        result["latest_only_removed_or_revised"]=sum((F._rows(latest)-current).values())
+                    if table=="Capital":
+                        result["capital_full_union_proof"]=prove_historical_union(saved,fresh)
+                    details[table]=result
             emit("FINANCIAL_FIELD_SAMPLE",dict(symbol=code,status="COMPARED",
+                reported_pending_detail=state["pending"][code]["detail"],
                 all_nine_tables_checked=True,conflicting_tables=details));completed+=1
         if path.read_bytes()!=body:raise ValueError("PENDING_LEDGER_CHANGED")
     emit("FINANCIAL_FIELD_DIAGNOSIS",dict(status="COMPLETE" if completed==len(selected) else "DEFERRED",

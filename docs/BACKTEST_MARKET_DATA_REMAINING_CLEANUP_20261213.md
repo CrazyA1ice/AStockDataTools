@@ -14,3 +14,9 @@
 `recheck_exact_open_conflicts.py` 在现有 closeout 分类算法上提取当前报告严格绑定的精确键，不变更原算法。仅选择 OPEN_PRICE_CONFLICT，排除已提交、日期不可用、残缺、极值及证据冲突。每次单月最多30个股票日；优先小批20个，不重试已有相同输入 SHA 与部署门禁 SHA 的记录。只读正式文件及现有QMT行情接口，不调用历史下载、不得填补缺行。绑定实际部署的 update_market.py SHA d1f57a8b99ba2ae2fecd80c8be0b01bf7bbc50ee4df68ca301e653d1c104efaf；绑定现行 day/1min 文件和台账 SHA、已有校准及报告；复现旧严格门禁开盘冲突，再要求真实第一笔成交开盘与官方DAY相符的窄 advisory ZERO_TURNOVER_OPEN_WITH_OFFICIAL_TERMINAL_CLOSE，最后独立执行 first_traded_open=True 的严格复核。一般零成交极值例外不得借此进入。实际缓存取不到、严格规则已改变、其他任何冲突仍保持未解决。使用正式写入锁及北京时间19:25–21:30日更优先门禁，不主动停用计划任务。
 
 输出 OPEN_CONFLICT_RECHECK_PLAN / KEY / RESULT；实际通过仅写入主项目私有 work/backtest_targeted_repair/open-conflict-recheck-*/ 下的候选241分钟Parquet及回执。绝不自动修改正式行情或原回执，候选不是正式提交；下一阶段在证据存在时独立验证五周期聚合与冲突后再设计补丁事务。原历史分类尚不自动升级，避免新候选与旧冲突回执混淆。新增4项测试、原 closeout 2项测试均待 Windows 验收。此次代码提交没有读取本机真实行情或完成任何实际修复，下一步以用户本机输出为依据。
+
+## 2026-12-13 实机验证与下一步
+
+固定提交 d627ac750fd2c428e891b81f0083e01f1bd917cf：4项定向复查测试、2项原 closeout 测试全部通过。12月12日20:05 scheduled receipt 为 PARTIAL，五阶段全部执行结束、errors为空，任务Ready；尚未查看 receipt.validation.sections，不能把整个 PARTIAL 唯一归因为行情。12月11日目标已做正式八周期只读验证：day、1/5/15/30/60min 均至12月11日，week至12月11日，month至11月30日，八个物理文件SHA与账本一致，派生分钟源SHA对齐，当前目标原始回执SHA 63895e2e5848516dd66ea36fe0b01c33eb67bdd4733b26d36ff61fe56ce5e800，接收5577/5578，隔离1，cross_validation=UNVERIFIED。隔离代码及原因尚未收到，先读原始 daily/2026-12-11.json 的 quarantined 字段，并查看最近 scheduled receipt 的 validation.sections；不修改原回执，不重跑八周期全量核验，不盲猜缺口与12月10日同因。
+
+历史复查在北京时间19:25–21:30日更保护区间主动中止，尚未运行10/11月缓存复查，无新增恢复候选。已将入口改为在加载QMT/市场模块前输出 OPEN_CONFLICT_RECHECK_DEFERRED 及退出75，临界跨入保护时段的部分批次也返回75并保存已完成证据。保留二次时段检查、写入锁、严格门禁，不放宽日更优先级。新增2项边界/延期测试，待实机。调用方必须区分75（主动延期或部分完成）与非零故障，不得把延期当作完成。保护期内仅进行轻量既有JSON回执读取；区间外继续原小批复查。未执行新QMT读取、未写正式库、未变更计划任务。

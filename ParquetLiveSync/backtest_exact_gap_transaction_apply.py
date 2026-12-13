@@ -115,7 +115,15 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
     P.require(doc.get("patch_receipt_sha256")==patch_sha,"PATCH_RECEIPT_CHANGED")
     month=doc.get("month")
     P.require(month in (T.MONTH,T.OCT,T.DEC),"OWNER_JOURNAL_MONTH")
-    m,keys=T.validate_scope(P.load(pp),month)
+    patch_doc=P.load(pp)
+    m,keys=T.validate_scope(patch_doc,month)
+    if patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND:
+        P.require(P.narrow_nov_proof(dict(repair_kind=P.NARROW_KIND,month=month,
+                  journal_sha256=journal_sha,patch_receipt_sha256=patch_sha,
+                  old_minute_sha256=doc["entries"]["1min"]["old"],
+                  new_minute_sha256=doc["entries"]["1min"]["new"],day_sha256=m["day_sha256"],
+                  transaction_folder=folder.name,patch_folder=patch_dir.name,
+                  committed_keys=[list(k) for k in sorted(keys)])),"NARROW_HISTORY_OWNER_PIN")
     if month==T.OCT:
         P.require(journal_sha==OCT_JOURNAL_SHA and folder.name==OCT_TRANSACTION_FOLDER
                   and patch_dir.name==T.OCT_PATCH_FOLDER,"OCTOBER_OWNER_PIN")
@@ -147,11 +155,9 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
     P.require(doc["root"]==str(base.resolve()),"OWNER_JOURNAL_ROOT")
     month=doc["month"]
-    # New narrow-history journal may be staged, but not applied until the
-    # source-classification rebase and production admission are reviewed.
-    if apply:
-        P.require(P.load(patch_dir/"receipt.json" if patch_dir is not None else work/PATCH_FOLDER/"receipt.json").get("repair_kind")!=T.NARROW_HISTORY_KIND,
-                  "NARROW_HISTORY_APPLY_REQUIRES_REVIEW")
+    patch_dir=patch_dir or work/PATCH_FOLDER
+    patch_doc=P.load(patch_dir/"receipt.json")
+    narrow=patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND
     targets={p:M.month_path(base,p,month) for p in T.PERIOD_COUNTS}
     for p in D.PERIODS: targets["tx_"+p]=F.txpath(workspace,p,month)
     targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
@@ -161,6 +167,47 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     guard()
     P.require(sha(M.month_path(base,"day",month))==day_sha,"INDEPENDENT_DAY_CHANGED")
     states=preflight(targets,folder,doc["entries"])
+    if narrow:
+        import pyarrow.parquet as pq
+        import backtest_exact_gap_closeout as C
+        import update_market as U
+        import backtest_targeted_day_repair as H
+        P.require(sha(work.parent.parent/"update_market.py")==T.NARROW_GATE_SHA
+                  and sha(Path(U.__file__))==T.NARROW_GATE_SHA,
+                  "NARROW_HISTORY_PRODUCTION_GATE_CHANGED")
+        report_path=work/"minute-exact-review.json"
+        _,_,jobs,report=P.plan(work)
+        if sha(report_path)==patch_doc["minute_report_sha256"]:
+            classes=C.classify_keys(work,jobs,report)
+            P.require(keys=={k for k,v in classes.items() if k[0][:7]==month and v=="OPEN_PRICE_CONFLICT"},
+                      "NARROW_HISTORY_EXACT_CLASSIFICATION_SCOPE")
+        else:
+            P.require(all(v=="NEW" for v in states.values())
+                      and any(P.narrow_nov_proof(p) and {tuple(k) for k in p["committed_keys"]}==keys
+                              for p in P.rebase_chain(report)),"NARROW_HISTORY_REPORT_CHANGED")
+        refs,actual_day=M.day_rows(base,month)
+        P.require(actual_day==day_sha,"NARROW_HISTORY_DAY_CHANGED")
+        for p,n in T.PERIOD_COUNTS.items():
+            file=patch_dir/month/(p+".parquet")
+            P.require(sha(file)==m["patches"][p]["sha256"],"NARROW_HISTORY_PATCH_SHA:"+p)
+            actual=M.minute_groups(folder/(p+".parquet"),keys)
+            expected=pq.read_table(file).to_pylist()
+            fields=("open","high","low","close","volume","amount")
+            signature=lambda rows:sorted((M.key(r),r["ts"],*(r[f] for f in fields)) for r in rows)
+            P.require(set(actual)==keys and all(len(v)==n for v in actual.values())
+                      and signature([r for v in actual.values() for r in v])==signature(expected),
+                      "NARROW_HISTORY_STAGED_VALUES:"+p)
+            if p=="1min":
+                for k,rows in actual.items():
+                    rows.sort(key=lambda r:r["ts"])
+                    P.require(M.grid_type(rows)=="NATIVE_241" and H.valid(refs.get(k,{}) or {}),"NARROW_HISTORY_GRID_DAY")
+                    try:U.verify_materialized_ohlc(rows,refs[k])
+                    except ValueError as exc:
+                        P.require(str(exc)=="Independent official DAY materialized OHLC discrepancy: open",
+                                  "NARROW_HISTORY_NOT_OPEN_ONLY")
+                    else:raise ValueError("NARROW_HISTORY_STRICT_NOW_PASSES")
+                    U.verify_materialized_ohlc(rows,refs[k],first_traded_open=True)
+        P.require(sha(M.month_path(base,"day",month))==day_sha,"NARROW_HISTORY_DAY_CHANGED")
     if month==T.DEC:
         import pyarrow.parquet as pq
         patch=P.load(patch_dir/"receipt.json")
@@ -221,6 +268,8 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
             P.require(set(actual)==keys and len(actual[T.DEC_KEY])==n,"DECEMBER_FINAL_KEYS:"+p)
         result.update(repaired_keys=[list(T.DEC_KEY)],original_daily_receipt_unchanged=True,
                       original_daily_receipt_sha256=original_sha,repair_kind="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE")
+    if narrow:
+        result.update(repair_kind=T.NARROW_HISTORY_KIND,repaired_keys=[list(k) for k in sorted(keys)])
     S._save(folder/"complete.json",result)
     print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
     return result

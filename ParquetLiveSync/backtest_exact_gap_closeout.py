@@ -27,7 +27,8 @@ def digest(path):
         for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
     return h.hexdigest()
 
-def classify(work,jobs,report):
+def classify_keys(work,jobs,report):
+    """Exact currently bound stock-day classifications; no provider calls."""
     P.rebase_chain(report)
     evidence=defaultdict(set)
     for path in sorted(work.glob("exact-source-pilot-*/receipt.json")):
@@ -49,12 +50,17 @@ def classify(work,jobs,report):
             if any(not isinstance(x.get("classification"),str) or not (x["classification"]=="VERIFIED_PRIVATE_241" or x["classification"].startswith("UNRESOLVED:")) for x in remaining):continue
             if any(x["classification"]=="VERIFIED_PRIVATE_241" for x in remaining) and not candidate_ok:continue
             for x in remaining:evidence[(x["day"],s)].add(reason_class(x["classification"]))
-    counts=defaultdict(Counter)
+    keys={}
     for (m,s),days in jobs.items():
         for d in days:
             e=evidence[(str(d),s)]
-            c=next(iter(e)) if len(e)==1 else "CONFLICTING_PROBE_EVIDENCE" if e else "NO_COMPLETE_PROBE_EVIDENCE"
-            counts[m][c]+=1
+            keys[(str(d),s)]=next(iter(e)) if len(e)==1 else "CONFLICTING_PROBE_EVIDENCE" if e else "NO_COMPLETE_PROBE_EVIDENCE"
+    return keys
+
+def classify(work,jobs,report):
+    counts=defaultdict(Counter)
+    for (day,symbol),reason in classify_keys(work,jobs,report).items():
+        counts[day[:7]][reason]+=1
     return {m:dict(sorted(c.items())) for m,c in sorted(counts.items())}
 
 def run(root,work):

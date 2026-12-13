@@ -1,7 +1,11 @@
 """Bounded residual selection and strict narrow-replay policy."""
 import sys
 import unittest
-from datetime import date
+from datetime import date,datetime,timezone,timedelta
+from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -61,6 +65,26 @@ class RecheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"OPEN_RECHECK_STRICT_NOW_PASSES|OPEN_RECHECK_NOT_SAME"):
                     self.replay(gate)
                 self.assertEqual(calls,[False])
+
+    def test_daily_priority_boundaries(self):
+        china=timezone(timedelta(hours=8))
+        for hour,minute,blocked in ((19,24,False),(19,25,True),
+                                    (20,5,True),(21,29,True),(21,30,False)):
+            now=datetime(2026,12,13,hour,minute,tzinfo=china)
+            self.assertEqual(R.daily_priority_window(now),blocked)
+            self.assertEqual(R.daily_priority_window(now.astimezone(timezone.utc)),blocked)
+
+    def test_priority_deferral_before_market_import_or_path_access(self):
+        buf=StringIO()
+        with patch.object(R,"daily_priority_window",return_value=True),redirect_stdout(buf):
+            rc=R.run(Path("nonexistent-root"),Path("nonexistent-module"),"2026-10",20)
+        self.assertEqual(rc,75)
+        line=buf.getvalue().strip()
+        self.assertTrue(line.startswith("OPEN_CONFLICT_RECHECK_DEFERRED="))
+        doc=json.loads(line.split("=",1)[1])
+        self.assertEqual(doc["attempted"],0)
+        self.assertFalse(doc["formal_market_files_written"])
+        self.assertEqual(doc["qmt_download_calls"],0)
 
 if __name__=="__main__":
     unittest.main()

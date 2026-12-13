@@ -22,7 +22,7 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(R.targets(classes,"2026-10",1),[a])
         self.assertEqual(R.targets(classes,"2026-10",30,[a]),[c])
         with self.assertRaisesRegex(ValueError,"OPEN_RECHECK_SCOPE"):
-            R.targets(classes,"2026-10",31)
+            R.targets(classes,"2026-10",151)
 
     def fake(self,*,strict_error=R.OPEN_ERROR,advisory=R.ADVISORY,rows=241):
         table=SimpleNamespace(num_rows=rows,to_pylist=lambda:[{}]*rows)

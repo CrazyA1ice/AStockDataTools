@@ -85,5 +85,17 @@ class TransactionScopeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"NOVEMBER_ONLY"):
             T.validate_scope(d)
 
+    def test_second_october_scope_only_explicit_narrow_kind(self):
+        d=self.doc()
+        keys=[["2026-10-14","BJ"+str(i).zfill(6)] for i in range(920001,920136)]
+        d.update(repair_kind=T.NARROW_HISTORY_KIND,production_gate_sha256=T.NARROW_GATE_SHA,
+                 qmt_download_calls=0,stockdays=len(keys))
+        d["months"][0].update(month=T.OCT,keys=keys,stockdays=len(keys),
+            patches={p:{"rows":n*len(keys)} for p,n in T.PERIOD_COUNTS.items()})
+        self.assertEqual(len(T.validate_scope(d,T.OCT)[1]),135)
+        d["production_gate_sha256"]="other"
+        with self.assertRaisesRegex(ValueError,"NARROW_HISTORY_MONTH_SCOPE"):
+            T.validate_scope(d,T.OCT)
+
 if __name__=="__main__":
     unittest.main()

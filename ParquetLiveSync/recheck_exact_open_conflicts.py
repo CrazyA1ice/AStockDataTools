@@ -22,7 +22,7 @@ MONTHS=("2026-10","2026-11")
 GATE_SHA="d1f57a8b99ba2ae2fecd80c8be0b01bf7bbc50ee4df68ca301e653d1c104efaf"
 
 def targets(classes,month,limit,already=()):
-    P.require(month in MONTHS and type(limit) is int and 1<=limit<=30,"OPEN_RECHECK_SCOPE")
+    P.require(month in MONTHS and type(limit) is int and 1<=limit<=150,"OPEN_RECHECK_SCOPE")
     done=set(already)
     return sorted(k for k,v in classes.items() if k[0][:7]==month
                   and v=="OPEN_PRICE_CONFLICT" and k not in done)[:limit]
@@ -62,7 +62,7 @@ def defer_for_daily_update(month):
     return 75
 
 def run(root,module,month,limit):
-    P.require(month in MONTHS and type(limit) is int and 1<=limit<=30,"OPEN_RECHECK_SCOPE")
+    P.require(month in MONTHS and type(limit) is int and 1<=limit<=150,"OPEN_RECHECK_SCOPE")
     # Before importing any market/QMT component, avoid the scheduled run.
     if daily_priority_window():return defer_for_daily_update(month)
     import pyarrow as pa
@@ -175,7 +175,7 @@ def main():
     p.add_argument("--root",required=True,type=Path)
     p.add_argument("--module",required=True,type=Path)
     p.add_argument("--month",choices=MONTHS,required=True)
-    p.add_argument("--max-keys",type=int,default=20)
+    p.add_argument("--max-keys",type=int,default=20,help="At most 150 exact keys in one month; cache only")
     a=p.parse_args()
     return run(a.root,a.module,a.month,a.max_keys)
 

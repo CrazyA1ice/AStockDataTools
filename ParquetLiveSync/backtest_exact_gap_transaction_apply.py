@@ -147,6 +147,11 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
     P.require(doc["root"]==str(base.resolve()),"OWNER_JOURNAL_ROOT")
     month=doc["month"]
+    # New narrow-history journal may be staged, but not applied until the
+    # source-classification rebase and production admission are reviewed.
+    if apply:
+        P.require(P.load(patch_dir/"receipt.json" if patch_dir is not None else work/PATCH_FOLDER/"receipt.json").get("repair_kind")!=T.NARROW_HISTORY_KIND,
+                  "NARROW_HISTORY_APPLY_REQUIRES_REVIEW")
     targets={p:M.month_path(base,p,month) for p in T.PERIOD_COUNTS}
     for p in D.PERIODS: targets["tx_"+p]=F.txpath(workspace,p,month)
     targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")

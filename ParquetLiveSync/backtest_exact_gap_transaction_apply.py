@@ -42,6 +42,22 @@ def sha(path):
             h.update(chunk)
         return h.hexdigest()
 
+def verify_narrow_gate(production,loaded,expected):
+    """Keep the deployed raw SHA pin; permit only LF/CRLF checkout differences."""
+    production=Path(production);loaded=Path(loaded)
+    raw_production=sha(production);raw_loaded=sha(loaded)
+    prod_bytes=production.read_bytes();loaded_bytes=loaded.read_bytes()
+    P.require(hashlib.sha256(prod_bytes).hexdigest()==raw_production
+              and hashlib.sha256(loaded_bytes).hexdigest()==raw_loaded,
+              "NARROW_HISTORY_GATE_READ_CHANGED")
+    same=prod_bytes.replace(b"\r\n",b"\n")==loaded_bytes.replace(b"\r\n",b"\n")
+    print("NARROW_HISTORY_GATE_CHECK="+json.dumps(dict(
+        production_sha256=raw_production,loaded_sha256=raw_loaded,
+        expected_production_sha256=expected,lf_bytes_identical=same),
+        sort_keys=True),flush=True)
+    P.require(raw_production==expected and same,"NARROW_HISTORY_PRODUCTION_GATE_CHANGED")
+    return raw_production
+
 def task_disabled():
     if os.name!="nt":
         raise ValueError("WINDOWS_TASK_GUARD_REQUIRED")
@@ -172,9 +188,7 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
         import backtest_exact_gap_closeout as C
         import update_market as U
         import backtest_targeted_day_repair as H
-        P.require(sha(work.parent.parent/"update_market.py")==T.NARROW_GATE_SHA
-                  and sha(Path(U.__file__))==T.NARROW_GATE_SHA,
-                  "NARROW_HISTORY_PRODUCTION_GATE_CHANGED")
+        verify_narrow_gate(work.parent.parent/"update_market.py",Path(U.__file__),T.NARROW_GATE_SHA)
         report_path=work/"minute-exact-review.json"
         _,_,jobs,report=P.plan(work)
         current_report_sha=sha(report_path)

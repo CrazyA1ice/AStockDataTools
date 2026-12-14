@@ -304,10 +304,56 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
     return result
 
+def check_october_unapplied(root,work,folder,patch_dir,journal_sha):
+    """Recovery-only proof that daily updates may safely resume on old data.
+
+    Refuse partially committed transactions or changed shared ledgers.
+    Never enable the task here: caller must act on the successful receipt.
+    """
+    import local_layout as L
+    import market_month_storage as S
+    import market_derived_cycles as D
+    import finish_paid241_cutover as F
+    import backtest_targeted_market_contract as M
+    base=L.storage_root(root);workspace=work.parent/"market_update"
+    doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
+    P.require(doc["month"]==T.OCT and journal_sha==P.NARROW_OCT_JOURNAL_SHA
+              and doc["root"]==str(base.resolve()),"RECOVERY_OCTOBER_SCOPE")
+    task_disabled()
+    P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
+    targets={p:M.month_path(base,p,T.OCT) for p in T.PERIOD_COUNTS}
+    for p in D.PERIODS:targets["tx_"+p]=F.txpath(workspace,p,T.OCT)
+    targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
+    P.require(set(targets)==set(doc["entries"]),"RECOVERY_TARGET_SCOPE")
+    states={k:sha(v)==doc["entries"][k]["old"] for k,v in targets.items()}
+    P.require(all(states.values()),"RECOVERY_TRANSACTION_NOT_ENTIRELY_UNAPPLIED")
+    P.require(sha(work/"minute-exact-review.json")==P.NARROW_NOV_REBASED_REPORT_SHA
+              and sha(M.month_path(base,"day",T.OCT))==day_sha,"RECOVERY_SOURCE_CHANGED")
+    prod=work.parent.parent/"market_month_storage.py"
+    P.require(sha(prod)==sha(Path(S.__file__)),"RECOVERY_PRODUCTION_STORAGE_GUARD")
+    verify_narrow_gate(work.parent.parent/"update_market.py",Path(__file__).with_name("update_market.py"),T.NARROW_GATE_SHA)
+    state=S.state_for(root,workspace=workspace)
+    entry=state["periods"]["1min"][T.OCT]
+    P.require(S.accepted_historical_contract(T.OCT,entry)
+              and entry["sha256"]==doc["entries"]["1min"]["old"],"RECOVERY_OLD_MINUTE_CONTRACT")
+    derived=D._ledger(root,workspace)
+    for p in D.PERIODS:
+        e=derived["months"][p][T.OCT]
+        P.require(e["sha256"]==doc["entries"][p]["old"]
+                  and e["source_month_sha256"]==entry["sha256"],"RECOVERY_OLD_DERIVED:"+p)
+    P.require(all(sha(v)==doc["entries"][k]["old"] for k,v in targets.items()),
+              "RECOVERY_TARGET_CHANGED")
+    print("OCTOBER_SAFE_TO_RESUME="+json.dumps(dict(
+        status="ALL_TARGETS_OLD_AND_PRODUCTION_GUARD_ACCEPTS_OLD_CONTRACT",
+        journal_sha256=journal_sha,targets_verified=len(targets),
+        formal_market_files_written=False),sort_keys=True),flush=True)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("root","work","transaction-dir"):p.add_argument("--"+name,type=Path,required=True)
-    p.add_argument("--apply",action="store_true")
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--apply",action="store_true")
+    mode.add_argument("--check-unapplied",action="store_true")
     p.add_argument("--patch-dir",type=Path)
     p.add_argument("--journal-sha256")
     a=p.parse_args()
@@ -316,6 +362,9 @@ def main():
     import live_sync as LIVE
     LIVE.WORK=a.work.resolve().parent
     with LIVE.exclusive_writer():
-        run(a.root,a.work,a.transaction_dir,apply=a.apply,patch_dir=a.patch_dir,journal_sha=a.journal_sha256)
+        if a.check_unapplied:
+            check_october_unapplied(a.root,a.work,a.transaction_dir,a.patch_dir,a.journal_sha256)
+        else:
+            run(a.root,a.work,a.transaction_dir,apply=a.apply,patch_dir=a.patch_dir,journal_sha=a.journal_sha256)
 
 if __name__=="__main__":main()

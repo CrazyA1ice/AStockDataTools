@@ -53,8 +53,8 @@ class OctoberTests(unittest.TestCase):
             minute_sha256={"2026-10":P.NARROW_OCT_OLD_SHA}),
             records=[dict(day=d,symbol=s,classification="ABSENT",rows=0,
                 formal_day_positive=True,bj_history_window=True) for d,s in sorted(keys|{survivor})])
-        kwargs=dict(month="2026-10",journal_sha=P.NARROW_OCT_JOURNAL_SHA,
-            patch_sha=P.NARROW_OCT_PATCH_SHA,transaction_folder=P.NARROW_OCT_TX,
+        kwargs=dict(month="2026-10",journal_sha=P.NARROW_OCT_REFRESH_JOURNAL_SHA,
+            patch_sha=P.NARROW_OCT_PATCH_SHA,transaction_folder=P.NARROW_OCT_REFRESH_TX,
             patch_folder=P.NARROW_OCT_PATCH,repair_kind=P.NARROW_KIND)
         out=R.rebase(doc,keys,P.NARROW_OCT_OLD_SHA,P.NARROW_OCT_NEW_SHA,P.NARROW_OCT_DAY_SHA,**kwargs)
         proof=out["report"]["exact_append_rebases"][0]

@@ -112,6 +112,16 @@ def swap(targets,folder,entries,guard,emit=print):
     P.require(all(sha(targets[k])==e["new"] for k,e in entries.items()),"FINAL_SHA")
     return states
 
+def verify_october_refresh_binding(doc,journal_sha):
+    """Refuse any unpinned refresh parent or shared-ledger pre/post image."""
+    if journal_sha==P.NARROW_OCT_REFRESH_JOURNAL_SHA:
+        P.require(doc.get("refresh_parent_journal_sha256")==P.NARROW_OCT_JOURNAL_SHA,
+                  "REFRESH_PARENT_JOURNAL_PIN")
+        for k,(old,new) in P.NARROW_OCT_REFRESH_LEDGERS.items():
+            e=doc.get("entries",{}).get(k,{})
+            P.require((e.get("old"),e.get("new"))==(old,new),"REFRESH_SHARED_LEDGER_PIN:"+k)
+
+
 def binding(work,folder,patch_dir=None,journal_sha=None):
     """Explicit owner journal digest, or the historical first-batch pin."""
     if patch_dir is None and journal_sha is None:
@@ -140,6 +150,8 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
                   new_minute_sha256=doc["entries"]["1min"]["new"],day_sha256=m["day_sha256"],
                   transaction_folder=folder.name,patch_folder=patch_dir.name,
                   committed_keys=[list(k) for k in sorted(keys)])),"NARROW_HISTORY_OWNER_PIN")
+    if month==T.OCT and patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND:
+        verify_october_refresh_binding(doc,journal_sha)
     if month==T.OCT and patch_doc.get("repair_kind")!=T.NARROW_HISTORY_KIND:
         P.require(journal_sha==OCT_JOURNAL_SHA and folder.name==OCT_TRANSACTION_FOLDER
                   and patch_dir.name==T.OCT_PATCH_FOLDER,"OCTOBER_OWNER_PIN")
@@ -274,6 +286,11 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
                 "formal_market_files_written":False}
         print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
         return result
+    # Do not begin a fresh historical swap during the daily priority window.
+    # A partially swapped exact journal remains resumable with the task disabled.
+    if narrow and all(v=="OLD" for v in states.values()):
+        from recheck_exact_open_conflicts import daily_priority_window
+        P.require(not daily_priority_window(),"DAILY_UPDATE_PRIORITY_WINDOW")
     swap(targets,folder,doc["entries"],guard,lambda x:print(x,flush=True))
     P.require(sha(M.month_path(base,"day",month))==day_sha,"INDEPENDENT_DAY_CHANGED")
     ledger=S.state_for(root,workspace=workspace)
@@ -317,7 +334,7 @@ def check_october_unapplied(root,work,folder,patch_dir,journal_sha):
     import backtest_targeted_market_contract as M
     base=L.storage_root(root);workspace=work.parent/"market_update"
     doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
-    P.require(doc["month"]==T.OCT and journal_sha==P.NARROW_OCT_JOURNAL_SHA
+    P.require(doc["month"]==T.OCT and journal_sha in (P.NARROW_OCT_JOURNAL_SHA,P.NARROW_OCT_REFRESH_JOURNAL_SHA)
               and doc["root"]==str(base.resolve()),"RECOVERY_OCTOBER_SCOPE")
     task_disabled()
     P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")

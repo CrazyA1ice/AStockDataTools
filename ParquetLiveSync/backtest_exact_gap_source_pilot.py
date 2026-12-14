@@ -138,17 +138,28 @@ NARROW_OCT_DAY_SHA="a588b0bae2db4c033cbf8c3e91b2dc77e198a47373aa1e72f3acc9189fb9
 NARROW_OCT_TX="exact-append-transaction-20261213-233404-892330"
 NARROW_OCT_PATCH="exact-five-period-patch-20261213-223510-523288"
 NARROW_OCT_COUNT=135
+# Exact shared-ledger-only refresh, observed on the owner machine 2026-12-14.
+# Keep the original pin for immutable historical evidence and refresh input.
+NARROW_OCT_REFRESH_JOURNAL_SHA="a5a1afa39357c291bd19195612f13e12e0251908cb0c961de3d5cb4b50381ecd"
+NARROW_OCT_REFRESH_TX="exact-append-transaction-20261214-213941-923175"
+NARROW_OCT_REFRESH_LEDGERS={
+    "minute_ledger":("2307c4ec072bcb669c8c9a1f58cd313a9fc6db580ba47adf3645aea6c71a572c",
+                     "0d6a2159018ee7a4c076ea12223ac43b369c760c3f42650eff64f49e3c154505"),
+    "derived_ledger":("0eac9c4b2c163a2ab7fa941b9072ab1f17969f27820f359d834f39db119e6235",
+                      "c8bfa9d19e32db0f550f39a019185bfebc980d0b210412998fdf88fc73fb16fc"),
+}
 NARROW_NOV_REBASED_REPORT_SHA="b2fc886ef23fcaeaba84019ddbf5cfd850d399e59bb4a0c87afa032de86258eb"
 
 def narrow_oct_proof(proof):
     return (proof.get("repair_kind")==NARROW_KIND
         and proof.get("month")=="2026-10"
-        and proof.get("journal_sha256")==NARROW_OCT_JOURNAL_SHA
+        and (proof.get("journal_sha256"),proof.get("transaction_folder")) in (
+            (NARROW_OCT_JOURNAL_SHA,NARROW_OCT_TX),
+            (NARROW_OCT_REFRESH_JOURNAL_SHA,NARROW_OCT_REFRESH_TX))
         and proof.get("patch_receipt_sha256")==NARROW_OCT_PATCH_SHA
         and proof.get("old_minute_sha256")==NARROW_OCT_OLD_SHA
         and proof.get("new_minute_sha256")==NARROW_OCT_NEW_SHA
         and proof.get("day_sha256")==NARROW_OCT_DAY_SHA
-        and proof.get("transaction_folder")==NARROW_OCT_TX
         and proof.get("patch_folder")==NARROW_OCT_PATCH
         and len(proof.get("committed_keys",[]))==NARROW_OCT_COUNT)
 

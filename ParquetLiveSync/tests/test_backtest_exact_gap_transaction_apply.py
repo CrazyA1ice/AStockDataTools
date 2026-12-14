@@ -105,6 +105,36 @@ class ApplyTests(unittest.TestCase):
                 self.assertFalse(P.narrow_nov_proof(dict(proof,**{key:"other"})))
         self.assertFalse(P.narrow_nov_proof(dict(proof,committed_keys=proof["committed_keys"][:-1])))
 
+    def test_october_refresh_pin_pair(self):
+        P=A.P
+        proof=dict(repair_kind=P.NARROW_KIND,month="2026-10",
+            journal_sha256=P.NARROW_OCT_REFRESH_JOURNAL_SHA,patch_receipt_sha256=P.NARROW_OCT_PATCH_SHA,
+            old_minute_sha256=P.NARROW_OCT_OLD_SHA,new_minute_sha256=P.NARROW_OCT_NEW_SHA,
+            day_sha256=P.NARROW_OCT_DAY_SHA,transaction_folder=P.NARROW_OCT_REFRESH_TX,
+            patch_folder=P.NARROW_OCT_PATCH,committed_keys=[["2026-10-14","BJ"+str(i)] for i in range(920001,920136)])
+        self.assertTrue(P.narrow_oct_proof(proof))
+        self.assertTrue(P.narrow_oct_proof(dict(proof,journal_sha256=P.NARROW_OCT_JOURNAL_SHA,
+                                             transaction_folder=P.NARROW_OCT_TX)))
+        for key,value in (("journal_sha256",P.NARROW_OCT_JOURNAL_SHA),("transaction_folder",P.NARROW_OCT_TX),
+                          ("patch_receipt_sha256","wrong"),("new_minute_sha256","wrong"),
+                          ("committed_keys",proof["committed_keys"][:-1])):
+            with self.subTest(key=key):
+                self.assertFalse(P.narrow_oct_proof(dict(proof,**{key:value})))
+
+    def test_october_refresh_parent_and_ledger_pins(self):
+        P=A.P
+        doc=dict(refresh_parent_journal_sha256=P.NARROW_OCT_JOURNAL_SHA,
+                 entries={k:dict(old=old,new=new) for k,(old,new) in P.NARROW_OCT_REFRESH_LEDGERS.items()})
+        A.verify_october_refresh_binding(doc,P.NARROW_OCT_REFRESH_JOURNAL_SHA)
+        with self.assertRaisesRegex(ValueError,"REFRESH_PARENT_JOURNAL_PIN"):
+            A.verify_october_refresh_binding(dict(doc,refresh_parent_journal_sha256="wrong"),P.NARROW_OCT_REFRESH_JOURNAL_SHA)
+        for k in doc["entries"]:
+            for field in ("old","new"):
+                with self.subTest(ledger=k,field=field):
+                    changed={**doc,"entries":{**doc["entries"],k:{**doc["entries"][k],field:"wrong"}}}
+                    with self.assertRaisesRegex(ValueError,"REFRESH_SHARED_LEDGER_PIN"):
+                        A.verify_october_refresh_binding(changed,P.NARROW_OCT_REFRESH_JOURNAL_SHA)
+
     def test_narrow_gate_allows_only_checkout_crlf_difference(self):
         prod=self.root/"production.py";loaded=self.root/"loaded.py"
         prod.write_bytes(b"# exact gate\r\nx=1\r\n")

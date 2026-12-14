@@ -105,5 +105,21 @@ class ApplyTests(unittest.TestCase):
                 self.assertFalse(P.narrow_nov_proof(dict(proof,**{key:"other"})))
         self.assertFalse(P.narrow_nov_proof(dict(proof,committed_keys=proof["committed_keys"][:-1])))
 
+    def test_narrow_gate_allows_only_checkout_crlf_difference(self):
+        prod=self.root/"production.py";loaded=self.root/"loaded.py"
+        prod.write_bytes(b"# exact gate\r\nx=1\r\n")
+        loaded.write_bytes(b"# exact gate\nx=1\n")
+        pin=A.sha(prod)
+        self.assertEqual(A.verify_narrow_gate(prod,loaded,pin),pin)
+        loaded.write_bytes(b"# exact gate\nx=2\n")
+        with self.assertRaisesRegex(ValueError,"PRODUCTION_GATE_CHANGED"):
+            A.verify_narrow_gate(prod,loaded,pin)
+
+    def test_narrow_gate_preserves_raw_production_pin(self):
+        prod=self.root/"production.py";loaded=self.root/"loaded.py"
+        prod.write_bytes(b"x=1\r\n");loaded.write_bytes(b"x=1\n")
+        with self.assertRaisesRegex(ValueError,"PRODUCTION_GATE_CHANGED"):
+            A.verify_narrow_gate(prod,loaded,A.sha(loaded))
+
 if __name__=="__main__":
     unittest.main()

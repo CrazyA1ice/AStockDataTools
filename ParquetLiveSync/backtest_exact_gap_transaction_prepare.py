@@ -50,6 +50,51 @@ RESIDUAL_OCT_REPORT_SHA="af667c5f4fffff0203462054a8549389e44920a3f3ef8b7c622973a
 RESIDUAL_OCT_COUNT=35
 RESIDUAL_OCT_KIND="STRICT_RESIDUAL_NATIVE_241_HISTORY"
 RESIDUAL_OCT_PROOF_FIELD="october_strict_residual_append"
+RESIDUAL_NOV_PATCH_FOLDER="residual-strict-five-period-20261214-230203-424148"
+RESIDUAL_NOV_PATCH_SHA="044371634f38c433bae8f0b5941527a93802f6f160e895eeaed4609f06124772"
+RESIDUAL_NOV_REPORT_SHA="c6c312e91eca452d224abf8a0dc21863c1ac68647c0fb6fe830b781d81ce61ed"
+RESIDUAL_NOV_COUNT=13
+RESIDUAL_NOV_KIND="STRICT_RESIDUAL_NATIVE_241_HISTORY"
+
+def validate_residual_november_scope(doc,month,folder,digest):
+    from prepare_residual_strict_five_period_patch import PINS,FORMAT as PRIVATE_FORMAT
+    P.require(month==MONTH and folder==RESIDUAL_NOV_PATCH_FOLDER and digest==RESIDUAL_NOV_PATCH_SHA,
+              "RESIDUAL_NOV_STAGE_OWNER_PATCH_PIN")
+    P.require(doc.get("format")==PRIVATE_FORMAT and doc.get("month")==MONTH
+        and doc.get("stockdays")==RESIDUAL_NOV_COUNT and doc.get("quote_review_stockdays")==35
+        and doc.get("append_authorized") is False
+        and doc.get("formal_market_files_written") is False and doc.get("qmt_download_calls")==0
+        and doc.get("minute_report_sha256")==RESIDUAL_OCT_REPORT_SHA
+        and doc.get("production_gate_sha256")==NARROW_GATE_SHA
+        and doc.get("source_receipt_sha256")==PINS[MONTH][1]
+        and doc.get("source_candidate_sha256")==PINS[MONTH][2]
+        and doc.get("day_sha256")==P.NARROW_NOV_DAY_SHA
+        and doc.get("formal_sha256",{}).get("1min")==P.NARROW_NOV_NEW_SHA,
+        "RESIDUAL_NOV_STAGE_RECEIPT_BINDING")
+    # This adaptation is in memory only; the old apply path cannot use this receipt.
+    m={**doc,"append_only_ready":True,"existing_derived_conflicts":{}}
+    m,keys=validate_scope(dict(format="backtest_exact_five_period_patch_v1",
+        append_only_ready=True,formal_market_files_written=False,
+        stockdays=RESIDUAL_NOV_COUNT,months=[m]),MONTH)
+    P.require(all("2026-11-01"<=d<="2026-11-26" and len(s)==8
+        and s[:2] in ("BJ","SH","SZ") and s[2:].isdigit() for d,s in keys),
+        "RESIDUAL_NOV_STAGE_KEY_SCOPE")
+    return m,keys
+
+def validate_residual_november_report(report,classes,keys,report_sha,backup_sha):
+    P.require(report_sha==RESIDUAL_NOV_REPORT_SHA and backup_sha==RESIDUAL_OCT_REPORT_SHA,
+              "RESIDUAL_NOV_STAGE_REPORT_PIN")
+    chain=P.rebase_chain(report)
+    P.require(any(P.narrow_nov_proof(p) for p in chain)
+        and any(P.residual_oct_proof(p) for p in chain)
+        and report["minute_sha256"][OCT]==P.RESIDUAL_OCT_NEW_SHA
+        and report["day_sha256"][OCT]==OCT_DAY_SHA
+        and report["minute_sha256"][MONTH]==P.NARROW_NOV_NEW_SHA
+        and report["day_sha256"][MONTH]==P.NARROW_NOV_DAY_SHA,
+        "RESIDUAL_NOV_STAGE_REPORT_BASE")
+    P.require(len(keys)==RESIDUAL_NOV_COUNT and
+        keys=={k for k,v in classes.items() if k[0][:7]==MONTH and v=="QMT_INCOMPLETE_GRID"},
+        "RESIDUAL_NOV_STAGE_PRIOR_CLASS")
 
 def validate_residual_october_scope(doc,month,folder,digest):
     from prepare_residual_strict_five_period_patch import PINS,FORMAT as PRIVATE_FORMAT
@@ -153,7 +198,7 @@ def stream_append(source,patch,dest,style,keys,period,month=MONTH):
     P.require(sum(map(len,observed.values()))==len(rows) and actual==expected,"STAGED_PATCH_VALUES")
     return old_count,len(rows)
 
-def run(root,work,patch_dir,*,month=MONTH,residual_october_stage=False):
+def run(root,work,patch_dir,*,month=MONTH,residual_october_stage=False,residual_november_stage=False):
     import pyarrow as pa
     import pyarrow.parquet as pq
     import local_layout as L
@@ -165,19 +210,25 @@ def run(root,work,patch_dir,*,month=MONTH,residual_october_stage=False):
     import migrate_paid241_nov as N
     import finish_paid241_cutover as F
     import prepare_paid241_nov_replacement as B
+    P.require(not (residual_october_stage and residual_november_stage),"RESIDUAL_STAGE_MODE")
     residual=residual_october_stage
+    residual_nov=residual_november_stage
+    residual_any=residual or residual_nov
     P.require(patch_dir.resolve().parent==work.resolve() and not patch_dir.is_symlink()
         and (patch_dir.name==RESIDUAL_OCT_PATCH_FOLDER if residual
+             else patch_dir.name==RESIDUAL_NOV_PATCH_FOLDER if residual_nov
              else patch_dir.name.startswith("exact-five-period-patch-")),"PATCH_DIR_SCOPE")
     receipt=patch_dir/"receipt.json"
     proof=N.sha(receipt)
     patch_doc=P.load(receipt)
     if residual:
         m,keys=validate_residual_october_scope(patch_doc,month,patch_dir.name,proof)
+    elif residual_nov:
+        m,keys=validate_residual_november_scope(patch_doc,month,patch_dir.name,proof)
     else:
         m,keys=validate_scope(patch_doc,month)
     narrow=patch_doc.get("repair_kind")==NARROW_HISTORY_KIND
-    if narrow or residual:
+    if narrow or residual_any:
         from recheck_exact_open_conflicts import daily_priority_window
         P.require(not daily_priority_window(),"NARROW_HISTORY_DAILY_UPDATE_PRIORITY_STOP")
     if month==OCT and not narrow and not residual:
@@ -190,7 +241,7 @@ def run(root,work,patch_dir,*,month=MONTH,residual_october_stage=False):
     workspace=work.parent/"market_update"
     P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
     report_path=work/"minute-exact-review.json"
-    report_at_start=N.sha(report_path) if narrow or residual else None
+    report_at_start=N.sha(report_path) if narrow or residual_any else None
     if narrow:
         P.require(N.sha(work.parent.parent/"update_market.py")==NARROW_GATE_SHA
                   and N.sha(Path(U.__file__))==NARROW_GATE_SHA,"NARROW_HISTORY_GATE_CHANGED")
@@ -212,20 +263,24 @@ def run(root,work,patch_dir,*,month=MONTH,residual_october_stage=False):
                       "NARROW_OCTOBER_EXACT_SCOPE")
         else:
             P.require(report_at_start==patch_doc["minute_report_sha256"],"NARROW_HISTORY_EVIDENCE_CHANGED")
-    if residual:
+    if residual_any:
         from backtest_exact_gap_transaction_apply import verify_narrow_gate
         import backtest_exact_gap_closeout as C
         import prepare_residual_strict_five_period_patch as Q
         verify_narrow_gate(work.parent.parent/"update_market.py",Path(U.__file__),NARROW_GATE_SHA)
-        P.require(report_at_start==RESIDUAL_OCT_REPORT_SHA,"RESIDUAL_STAGE_REPORT_CHANGED")
         _,_,jobs,r=P.plan(work)
         classes=C.classify_keys(work,jobs,r)
-        P.require(all(classes.get(k)=="QMT_INCOMPLETE_GRID" for k in keys),
-                  "RESIDUAL_STAGE_PRIOR_CLASS")
-        P.require(any(P.narrow_oct_proof(p) for p in P.rebase_chain(r))
-                  and r["minute_sha256"][OCT]==P.NARROW_OCT_NEW_SHA
-                  and r["day_sha256"][OCT]==OCT_DAY_SHA,"RESIDUAL_STAGE_REPORT_BASE")
-        source_folder,source_receipt_sha,source_candidate_sha,_=Q.PINS[OCT]
+        if residual_nov:
+            original_report=work/("minute-exact-review-pre-append-"+RESIDUAL_OCT_REPORT_SHA+".json")
+            validate_residual_november_report(r,classes,keys,report_at_start,N.sha(original_report))
+        else:
+            P.require(report_at_start==RESIDUAL_OCT_REPORT_SHA,"RESIDUAL_STAGE_REPORT_CHANGED")
+            P.require(all(classes.get(k)=="QMT_INCOMPLETE_GRID" for k in keys),
+                      "RESIDUAL_STAGE_PRIOR_CLASS")
+            P.require(any(P.narrow_oct_proof(p) for p in P.rebase_chain(r))
+                      and r["minute_sha256"][OCT]==P.NARROW_OCT_NEW_SHA
+                      and r["day_sha256"][OCT]==OCT_DAY_SHA,"RESIDUAL_STAGE_REPORT_BASE")
+        source_folder,source_receipt_sha,source_candidate_sha,_=Q.PINS[month]
         source_receipt=work/source_folder/"receipt.json"
         source_candidate=source_receipt.parent/"1min-review.parquet"
         P.require(not source_receipt.parent.is_symlink()
@@ -239,19 +294,6 @@ def run(root,work,patch_dir,*,month=MONTH,residual_october_stage=False):
                   and S.accepted_historical_contract(month,entry),"OCTOBER_LEGACY_CONTRACT")
         if residual:
             validate_residual_october_base(entry,S)
-            strict,quote=Q.receipt_keys(P.load(source_receipt),OCT,OCT_DAY_SHA,
-                P.NARROW_OCT_NEW_SHA,classes,state["qmt_calibration_sha256"])
-            P.require(strict==keys and not strict&quote,"RESIDUAL_STAGE_STRICT_KEYS")
-            original=pq.read_table(source_candidate)
-            P.require(original.schema==S.SCHEMA and original.num_rows==241*(len(strict)+len(quote)),
-                      "RESIDUAL_STAGE_SOURCE_SCHEMA")
-            prior_rows=[r for r in original.to_pylist() if M.key(r) in strict]
-            patch_rows=pq.read_table(patch_dir/month/"1min.parquet").to_pylist()
-            order=lambda r:(M.key(r),r["ts"])
-            P.require(len(prior_rows)==241*len(strict)
-                and sorted(prior_rows,key=order)==sorted(patch_rows,key=order),
-                "RESIDUAL_STAGE_SOURCE_VALUES")
-            del original,prior_rows,patch_rows
         elif narrow:
             P.require(entry["sha256"]==S.OCT_EXACT_APPEND_NEW_SHA
                       and entry["rows"]==OCT_BASE_ROWS+241*OCT_STOCKDAYS
@@ -264,6 +306,28 @@ def run(root,work,patch_dir,*,month=MONTH,residual_october_stage=False):
         P.require(not keys&set(S.OCT_LEGACY_EXCEPTIONS),"OCTOBER_LEGACY_KEY_COLLISION")
     else:
         P.require(entry.get("minute_grid_contract")==S.PAID_241_CONTRACT,"MINUTE_CONTRACT")
+    if residual_any:
+        if residual_nov:
+            oct_entry=state["periods"]["1min"][OCT]
+            P.require(S.accepted_historical_contract(OCT,oct_entry)
+                and oct_entry["sha256"]==P.RESIDUAL_OCT_NEW_SHA
+                and N.sha(M.month_path(base,"1min",OCT))==P.RESIDUAL_OCT_NEW_SHA
+                and N.sha(M.month_path(base,"day",OCT))==OCT_DAY_SHA
+                and entry["sha256"]==P.NARROW_NOV_NEW_SHA,
+                "RESIDUAL_NOV_STAGE_COMMITTED_OCTOBER")
+        strict,quote=Q.receipt_keys(P.load(source_receipt),month,m["day_sha256"],
+            m["formal_sha256"]["1min"],classes,state["qmt_calibration_sha256"])
+        P.require(strict==keys and not strict&quote,"RESIDUAL_STAGE_STRICT_KEYS")
+        original=pq.read_table(source_candidate)
+        P.require(original.schema==S.SCHEMA and original.num_rows==241*(len(strict)+len(quote)),
+                  "RESIDUAL_STAGE_SOURCE_SCHEMA")
+        prior_rows=[r for r in original.to_pylist() if M.key(r) in strict]
+        patch_rows=pq.read_table(patch_dir/month/"1min.parquet").to_pylist()
+        order=lambda r:(M.key(r),r["ts"])
+        P.require(len(prior_rows)==241*len(strict)
+            and sorted(prior_rows,key=order)==sorted(patch_rows,key=order),
+            "RESIDUAL_STAGE_SOURCE_VALUES")
+        del original,prior_rows,patch_rows
     targets={p:M.month_path(base,p,month) for p in PERIOD_COUNTS}
     targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
     for p in D.PERIODS:targets["tx_"+p]=F.txpath(workspace,p,month)
@@ -376,22 +440,27 @@ def run(root,work,patch_dir,*,month=MONTH,residual_october_stage=False):
         P.require(N.sha(work.parent.parent/"update_market.py")==NARROW_GATE_SHA
                   and N.sha(report_path)==report_at_start,
                   "NARROW_HISTORY_EVIDENCE_CHANGED")
-    if residual:
+    if residual_any:
         verify_narrow_gate(work.parent.parent/"update_market.py",Path(U.__file__),NARROW_GATE_SHA)
         P.require(N.sha(report_path)==report_at_start
                   and N.sha(source_receipt)==source_receipt_sha
                   and N.sha(source_candidate)==source_candidate_sha,
                   "RESIDUAL_STAGE_EVIDENCE_CHANGED")
+        if residual_nov:
+            P.require(N.sha(original_report)==RESIDUAL_OCT_REPORT_SHA
+                and N.sha(M.month_path(base,"1min",OCT))==P.RESIDUAL_OCT_NEW_SHA
+                and N.sha(M.month_path(base,"day",OCT))==OCT_DAY_SHA,
+                "RESIDUAL_NOV_STAGE_OTHER_MONTH_CHANGED")
     P.require(all(N.sha(targets[k])==v for k,v in before.items()),"FINAL_SOURCE_CHANGED")
     journal={"format":FORMAT,"root":str(base.resolve()),"month":month,"patch_receipt_sha256":proof,
              "day_sha256":day_sha,"entries":entries,"counts":counts,"stockdays":len(keys),
              "formal_market_files_written":False,"status":"PREPARED_NOT_APPLIED","run_dir":str(folder)}
-    if residual:
-        journal.update(repair_kind=RESIDUAL_OCT_KIND,append_authorized=False,
+    if residual_any:
+        journal.update(repair_kind=RESIDUAL_NOV_KIND if residual_nov else RESIDUAL_OCT_KIND,append_authorized=False,
                        source_receipt_sha256=source_receipt_sha,
                        source_candidate_sha256=source_candidate_sha,
                        minute_report_sha256=report_at_start,
-                       production_guard_required=True)
+                       production_guard_required=not residual_nov)
     S._save(folder/"journal.json",journal)
     print("EXACT_APPEND_TRANSACTION_RESULT="+json.dumps({**journal,"journal_sha256":N.sha(folder/"journal.json")},sort_keys=True),flush=True)
     return journal
@@ -400,12 +469,15 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("root","work","patch-dir"):p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--month",choices=(MONTH,OCT,DEC),default=MONTH)
-    p.add_argument("--residual-october-stage",action="store_true")
+    modes=p.add_mutually_exclusive_group()
+    modes.add_argument("--residual-october-stage",action="store_true")
+    modes.add_argument("--residual-november-stage",action="store_true")
     a=p.parse_args()
     P.require(a.work.name=="backtest_targeted_repair" and a.work.parent.name=="work" and not a.work.is_symlink(),"WORK_SCOPE")
     import live_sync as LIVE
     LIVE.WORK=a.work.resolve().parent
     with LIVE.exclusive_writer():
-        run(a.root,a.work,a.patch_dir,month=a.month,residual_october_stage=a.residual_october_stage)
+        run(a.root,a.work,a.patch_dir,month=a.month,residual_october_stage=a.residual_october_stage,
+            residual_november_stage=a.residual_november_stage)
 
 if __name__=="__main__":main()

@@ -166,9 +166,34 @@ def narrow_oct_proof(proof):
 def narrow_history_proof(proof):
     return narrow_nov_proof(proof) or narrow_oct_proof(proof)
 
+RESIDUAL_OCT_KIND="STRICT_RESIDUAL_NATIVE_241_HISTORY"
+RESIDUAL_OCT_JOURNAL_SHA="618184fa6cdb4cb3b34f3589579c9c28a65fe8d2aa6d7b428c844e4846c91a76"
+RESIDUAL_OCT_PATCH_SHA="f11171be8c9442ebacf16043b7ccb90f953060ad7dfe2e633bef112c52ce56df"
+RESIDUAL_OCT_NEW_SHA="6fe924bac6365c1578d851f0c860ab9a90e5e626b1caaa8438dd1a0a50dfae9d"
+RESIDUAL_OCT_TX="exact-append-transaction-20261214-230720-826162"
+RESIDUAL_OCT_PATCH="residual-strict-five-period-20261214-230120-210710"
+RESIDUAL_OCT_KEYS_SHA="f596a8b4df8607c0592bce8fe403edb3404c0c621d22075c49e9c3604a716a9f"
+
+def residual_oct_proof(proof):
+    keys=proof.get("committed_keys",[])
+    return (proof.get("repair_kind")==RESIDUAL_OCT_KIND
+        and proof.get("month")=="2026-10"
+        and proof.get("journal_sha256")==RESIDUAL_OCT_JOURNAL_SHA
+        and proof.get("patch_receipt_sha256")==RESIDUAL_OCT_PATCH_SHA
+        and proof.get("old_minute_sha256")==NARROW_OCT_NEW_SHA
+        and proof.get("new_minute_sha256")==RESIDUAL_OCT_NEW_SHA
+        and proof.get("day_sha256")==NARROW_OCT_DAY_SHA
+        and proof.get("transaction_folder")==RESIDUAL_OCT_TX
+        and proof.get("patch_folder")==RESIDUAL_OCT_PATCH
+        and len(keys)==35
+        and hashlib.sha256(json.dumps(keys,sort_keys=True,separators=(",",":")).encode()).hexdigest()==RESIDUAL_OCT_KEYS_SHA)
+
 def committed_probe_evidence(report,month,key,classification):
     if classification=="VERIFIED_PRIVATE_241":
         return True
+    if isinstance(classification,str) and classification.startswith("UNRESOLVED:") and "QMT_NOT_EXACT_241_GRID" in classification:
+        return any(residual_oct_proof(p) and p["month"]==month
+                   and list(key) in p["committed_keys"] for p in rebase_chain(report))
     if not (isinstance(classification,str) and classification.startswith("UNRESOLVED:")
             and classification.endswith("Independent official DAY materialized OHLC discrepancy: open")):
         return False

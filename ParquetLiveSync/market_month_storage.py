@@ -57,8 +57,11 @@ OCT_EXACT_APPEND_STOCKDAYS = 4163
 OCT_NARROW_NEW_SHA="c3dfae43bef18052a496ef121cd5bdc8c4b1917266f86e63f1d81b691b61cb94"
 OCT_NARROW_PATCH_SHA="38e5183c9bae028a20677195d4db328c22e1d4b33e4b1f51f9cc1570c211fa36"
 
+OCT_STRICT_RESIDUAL_NEW_SHA="6fe924bac6365c1578d851f0c860ab9a90e5e626b1caaa8438dd1a0a50dfae9d"
+OCT_STRICT_RESIDUAL_PATCH_SHA="f11171be8c9442ebacf16043b7ccb90f953060ad7dfe2e633bef112c52ce56df"
+
 def accepted_historical_contract(month, entry):
-    """Admit only the original October seal or its two exact pinned appends."""
+    """Admit only the original October seal or its three exact pinned appends."""
     if not isinstance(entry, dict):
         return False
     if entry.get("minute_grid_contract") == PAID_241_CONTRACT:
@@ -71,6 +74,7 @@ def accepted_historical_contract(month, entry):
         return False
     if "october_exact_append" not in entry:
         return ("october_narrow_open_append" not in entry
+                and "october_strict_residual_append" not in entry
                 and entry.get("native_241_stockdays") == 89975
                 and entry.get("rows") == 21685175)
     proof=entry["october_exact_append"]
@@ -88,20 +92,36 @@ def accepted_historical_contract(month, entry):
     if not first_ok:
         return False
     if "october_narrow_open_append" not in entry:
-        return (entry.get("sha256")==OCT_EXACT_APPEND_NEW_SHA
+        return ("october_strict_residual_append" not in entry
+                and entry.get("sha256")==OCT_EXACT_APPEND_NEW_SHA
                 and entry.get("native_241_stockdays")==94138
                 and entry.get("rows")==22688458)
     second=entry["october_narrow_open_append"]
-    return (isinstance(second,dict)
+    second_ok = (isinstance(second,dict)
             and second.get("format")=="october_narrow_open_append_v1"
             and second.get("base_sha256")==OCT_EXACT_APPEND_NEW_SHA
-            and second.get("new_sha256")==entry.get("sha256")==OCT_NARROW_NEW_SHA
+            and second.get("new_sha256")==OCT_NARROW_NEW_SHA
             and second.get("patch_receipt_sha256")==OCT_NARROW_PATCH_SHA
             and second.get("stockdays")==135
             and isinstance(second.get("backup"),str) and bool(second["backup"])
-            and "EXACT_GAP_APPEND:"+OCT_NARROW_PATCH_SHA in entry.get("sources",[])
-            and entry.get("native_241_stockdays")==94273
-            and entry.get("rows")==22720993)
+            and "EXACT_GAP_APPEND:"+OCT_NARROW_PATCH_SHA in entry.get("sources",[]))
+    if not second_ok:
+        return False
+    if "october_strict_residual_append" not in entry:
+        return (entry.get("sha256")==OCT_NARROW_NEW_SHA
+                and entry.get("native_241_stockdays")==94273
+                and entry.get("rows")==22720993)
+    third=entry["october_strict_residual_append"]
+    return (isinstance(third,dict)
+            and third.get("format")=="october_strict_residual_append_v1"
+            and third.get("base_sha256")==OCT_NARROW_NEW_SHA
+            and third.get("new_sha256")==entry.get("sha256")==OCT_STRICT_RESIDUAL_NEW_SHA
+            and third.get("patch_receipt_sha256")==OCT_STRICT_RESIDUAL_PATCH_SHA
+            and third.get("stockdays")==35
+            and isinstance(third.get("backup"),str) and bool(third["backup"])
+            and "EXACT_GAP_APPEND:"+OCT_STRICT_RESIDUAL_PATCH_SHA in entry.get("sources",[])
+            and entry.get("native_241_stockdays")==94308
+            and entry.get("rows")==22729428)
 
 
 def _json(path):

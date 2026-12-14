@@ -130,7 +130,8 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
         P.require(folder.name==TRANSACTION_FOLDER,"FIRST_TRANSACTION_SCOPE")
     P.require(patch_dir is not None and isinstance(journal_sha,str)
               and re.fullmatch(r"[0-9a-f]{64}",journal_sha),"EXPLICIT_JOURNAL_PIN_REQUIRED")
-    for path,prefix in ((folder,"exact-append-transaction-"),(patch_dir,"exact-five-period-patch-")):
+    residual=(patch_dir.name==P.RESIDUAL_OCT_PATCH)
+    for path,prefix in ((folder,"exact-append-transaction-"),(patch_dir,"residual-strict-five-period-" if residual else "exact-five-period-patch-")):
         P.require(path.resolve().parent==work.resolve() and path.name.startswith(prefix)
                   and not path.is_symlink(),"TRANSACTION_OR_PATCH_SCOPE")
     jp=folder/"journal.json"
@@ -142,7 +143,20 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
     month=doc.get("month")
     P.require(month in (T.MONTH,T.OCT,T.DEC),"OWNER_JOURNAL_MONTH")
     patch_doc=P.load(pp)
-    m,keys=T.validate_scope(patch_doc,month)
+    if residual:
+        m,keys=T.validate_residual_october_scope(patch_doc,month,patch_dir.name,patch_sha)
+        P.require(P.residual_oct_proof(dict(repair_kind=doc.get("repair_kind"),month=month,
+            journal_sha256=journal_sha,patch_receipt_sha256=patch_sha,
+            old_minute_sha256=doc["entries"]["1min"]["old"],new_minute_sha256=doc["entries"]["1min"]["new"],
+            day_sha256=m["day_sha256"],transaction_folder=folder.name,patch_folder=patch_dir.name,
+            committed_keys=[list(k) for k in sorted(keys)]))
+            and doc.get("append_authorized") is False and doc.get("production_guard_required") is True
+            and doc.get("minute_report_sha256")==T.RESIDUAL_OCT_REPORT_SHA
+            and doc.get("source_receipt_sha256")==patch_doc["source_receipt_sha256"]
+            and doc.get("source_candidate_sha256")==patch_doc["source_candidate_sha256"],
+            "RESIDUAL_OCTOBER_OWNER_PIN")
+    else:
+        m,keys=T.validate_scope(patch_doc,month)
     if patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND:
         P.require(P.narrow_history_proof(dict(repair_kind=P.NARROW_KIND,month=month,
                   journal_sha256=journal_sha,patch_receipt_sha256=patch_sha,
@@ -152,7 +166,7 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
                   committed_keys=[list(k) for k in sorted(keys)])),"NARROW_HISTORY_OWNER_PIN")
     if month==T.OCT and patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND:
         verify_october_refresh_binding(doc,journal_sha)
-    if month==T.OCT and patch_doc.get("repair_kind")!=T.NARROW_HISTORY_KIND:
+    if month==T.OCT and not residual and patch_doc.get("repair_kind")!=T.NARROW_HISTORY_KIND:
         P.require(journal_sha==OCT_JOURNAL_SHA and folder.name==OCT_TRANSACTION_FOLDER
                   and patch_dir.name==T.OCT_PATCH_FOLDER,"OCTOBER_OWNER_PIN")
         T.validate_october(m,keys)
@@ -186,6 +200,7 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     patch_dir=patch_dir or work/PATCH_FOLDER
     patch_doc=P.load(patch_dir/"receipt.json")
     narrow=patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND
+    residual=patch_dir.name==P.RESIDUAL_OCT_PATCH
     targets={p:M.month_path(base,p,month) for p in T.PERIOD_COUNTS}
     for p in D.PERIODS: targets["tx_"+p]=F.txpath(workspace,p,month)
     targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
@@ -195,7 +210,7 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     guard()
     P.require(sha(M.month_path(base,"day",month))==day_sha,"INDEPENDENT_DAY_CHANGED")
     states=preflight(targets,folder,doc["entries"])
-    if narrow:
+    if narrow or residual:
         import pyarrow.parquet as pq
         import backtest_exact_gap_closeout as C
         import update_market as U
@@ -205,19 +220,26 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
         _,_,jobs,report=P.plan(work)
         current_report_sha=sha(report_path)
         original_report_sha=patch_doc["minute_report_sha256"]
-        if month==T.OCT:
+        if month==T.OCT and not residual:
             P.require(any(P.narrow_nov_proof(p) for p in P.rebase_chain(report)),
                       "NARROW_OCTOBER_NOVEMBER_REBASE_REQUIRED")
             P.require(sha(work/("minute-exact-review-pre-append-"+original_report_sha+".json"))==original_report_sha,
                       "NARROW_OCTOBER_ORIGINAL_REPORT_CHANGED")
-        expected_report_sha=P.NARROW_NOV_REBASED_REPORT_SHA if month==T.OCT else original_report_sha
+        expected_report_sha=(T.RESIDUAL_OCT_REPORT_SHA if residual else
+                             P.NARROW_NOV_REBASED_REPORT_SHA if month==T.OCT else original_report_sha)
         if current_report_sha==expected_report_sha:
             classes=C.classify_keys(work,jobs,report)
-            P.require(keys=={k for k,v in classes.items() if k[0][:7]==month and v=="OPEN_PRICE_CONFLICT"},
-                      "NARROW_HISTORY_EXACT_CLASSIFICATION_SCOPE")
+            if residual:
+                P.require(all(classes.get(k)=="QMT_INCOMPLETE_GRID" for k in keys)
+                    and any(P.narrow_oct_proof(p) for p in P.rebase_chain(report)),
+                    "RESIDUAL_OCTOBER_CLASSIFICATION_SCOPE")
+            else:
+                P.require(keys=={k for k,v in classes.items() if k[0][:7]==month and v=="OPEN_PRICE_CONFLICT"},
+                          "NARROW_HISTORY_EXACT_CLASSIFICATION_SCOPE")
         else:
+            proof_check=P.residual_oct_proof if residual else P.narrow_history_proof
             P.require(all(v=="NEW" for v in states.values())
-                      and any(P.narrow_history_proof(p) and {tuple(k) for k in p["committed_keys"]}==keys
+                      and any(proof_check(p) and {tuple(k) for k in p["committed_keys"]}==keys
                               for p in P.rebase_chain(report)),"NARROW_HISTORY_REPORT_CHANGED")
         refs,actual_day=M.day_rows(base,month)
         P.require(actual_day==day_sha,"NARROW_HISTORY_DAY_CHANGED")
@@ -235,6 +257,9 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
                 for k,rows in actual.items():
                     rows.sort(key=lambda r:r["ts"])
                     P.require(M.grid_type(rows)=="NATIVE_241" and H.valid(refs.get(k,{}) or {}),"NARROW_HISTORY_GRID_DAY")
+                    if residual:
+                        U.verify_materialized_ohlc(rows,refs[k])
+                        continue
                     try:U.verify_materialized_ohlc(rows,refs[k])
                     except ValueError as exc:
                         P.require(str(exc)=="Independent official DAY materialized OHLC discrepancy: open",
@@ -269,7 +294,7 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
         staged=S._json(folder/"minute_ledger.json")["periods"]["1min"][month]
         P.require(S.accepted_historical_contract(month,staged)
                   and staged["sha256"]==doc["entries"]["1min"]["new"],"OCTOBER_STAGED_CONTRACT")
-        if narrow:
+        if narrow or residual:
             legacy=set(S.OCT_LEGACY_EXCEPTIONS)
             before=M.minute_groups(folder/"backups"/"1min.parquet",legacy)
             after=M.minute_groups(folder/"1min.parquet",legacy)
@@ -288,7 +313,7 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
         return result
     # Do not begin a fresh historical swap during the daily priority window.
     # A partially swapped exact journal remains resumable with the task disabled.
-    if narrow and all(v=="OLD" for v in states.values()):
+    if (narrow or residual) and all(v=="OLD" for v in states.values()):
         from recheck_exact_open_conflicts import daily_priority_window
         P.require(not daily_priority_window(),"DAILY_UPDATE_PRIORITY_WINDOW")
     swap(targets,folder,doc["entries"],guard,lambda x:print(x,flush=True))
@@ -315,8 +340,9 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
             P.require(set(actual)==keys and len(actual[T.DEC_KEY])==n,"DECEMBER_FINAL_KEYS:"+p)
         result.update(repaired_keys=[list(T.DEC_KEY)],original_daily_receipt_unchanged=True,
                       original_daily_receipt_sha256=original_sha,repair_kind="CONFIRMED_ZERO_TURNOVER_OPEN_CLOSE")
-    if narrow:
-        result.update(repair_kind=T.NARROW_HISTORY_KIND,repaired_keys=[list(k) for k in sorted(keys)])
+    if narrow or residual:
+        result.update(repair_kind=T.RESIDUAL_OCT_KIND if residual else T.NARROW_HISTORY_KIND,
+                      repaired_keys=[list(k) for k in sorted(keys)])
     S._save(folder/"complete.json",result)
     print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
     return result
@@ -334,7 +360,7 @@ def check_october_unapplied(root,work,folder,patch_dir,journal_sha):
     import backtest_targeted_market_contract as M
     base=L.storage_root(root);workspace=work.parent/"market_update"
     doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
-    P.require(doc["month"]==T.OCT and journal_sha in (P.NARROW_OCT_JOURNAL_SHA,P.NARROW_OCT_REFRESH_JOURNAL_SHA)
+    P.require(doc["month"]==T.OCT and journal_sha in (P.NARROW_OCT_JOURNAL_SHA,P.NARROW_OCT_REFRESH_JOURNAL_SHA,P.RESIDUAL_OCT_JOURNAL_SHA)
               and doc["root"]==str(base.resolve()),"RECOVERY_OCTOBER_SCOPE")
     task_disabled()
     P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
@@ -344,7 +370,8 @@ def check_october_unapplied(root,work,folder,patch_dir,journal_sha):
     P.require(set(targets)==set(doc["entries"]),"RECOVERY_TARGET_SCOPE")
     states={k:sha(v)==doc["entries"][k]["old"] for k,v in targets.items()}
     P.require(all(states.values()),"RECOVERY_TRANSACTION_NOT_ENTIRELY_UNAPPLIED")
-    P.require(sha(work/"minute-exact-review.json")==P.NARROW_NOV_REBASED_REPORT_SHA
+    report_pin=T.RESIDUAL_OCT_REPORT_SHA if journal_sha==P.RESIDUAL_OCT_JOURNAL_SHA else P.NARROW_NOV_REBASED_REPORT_SHA
+    P.require(sha(work/"minute-exact-review.json")==report_pin
               and sha(M.month_path(base,"day",T.OCT))==day_sha,"RECOVERY_SOURCE_CHANGED")
     prod=work.parent.parent/"market_month_storage.py"
     P.require(sha(prod)==sha(Path(S.__file__)),"RECOVERY_PRODUCTION_STORAGE_GUARD")

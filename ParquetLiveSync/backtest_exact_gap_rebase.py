@@ -35,7 +35,8 @@ def rebase(doc,keys,old_sha,new_sha,day_sha,*,journal_sha=A.JOURNAL_SHA,patch_sh
     proof.update(transaction_folder=transaction_folder,patch_folder=patch_folder)
     if repair_kind is not None:
         proof['repair_kind']=repair_kind
-        P.require(P.narrow_history_proof(proof),"REBASE_NARROW_EXACT_PIN")
+        P.require(P.residual_oct_proof(proof) if repair_kind==P.RESIDUAL_OCT_KIND
+                  else P.narrow_history_proof(proof),"REBASE_NARROW_EXACT_PIN")
     month_chain=[p for p in previous if p["month"]==month]
     if source==new_sha:
         P.require(month_chain and month_chain[-1]==proof and all(
@@ -53,7 +54,8 @@ def rebase(doc,keys,old_sha,new_sha,day_sha,*,journal_sha=A.JOURNAL_SHA,patch_sh
                  exact_append_journal_sha256=journal_sha)
         if repair_kind is not None:
             x.update(exact_append_repair_kind=repair_kind,
-                     day_open_comparison="FIRST_TRADED_MINUTE_WITHIN_OFFICIAL_DAY_ENVELOPE")
+                     day_open_comparison=("STRICT_PHYSICAL_241" if repair_kind==P.RESIDUAL_OCT_KIND
+                                           else "FIRST_TRADED_MINUTE_WITHIN_OFFICIAL_DAY_ENVELOPE"))
     r["minute_sha256"][month]=new_sha
     r["exact_append_rebases"]=previous+[proof]
     # Preserve the original first-batch field for old readers.
@@ -114,7 +116,8 @@ def run(root,work,*,folder=None,patch_dir=None,journal_sha=None):
     P.require(A.sha(M.month_path(base,"1min",other))==original["report"]["minute_sha256"][other]
               and A.sha(M.month_path(base,"day",other))==original["report"]["day_sha256"][other],"OTHER_MONTH_DRIFT")
     patch_doc=P.load(patch_dir/"receipt.json")
-    repair_kind=P.NARROW_KIND if patch_doc.get("repair_kind")==P.NARROW_KIND else None
+    repair_kind=(P.RESIDUAL_OCT_KIND if patch_dir.name==P.RESIDUAL_OCT_PATCH
+                 else P.NARROW_KIND if patch_doc.get("repair_kind")==P.NARROW_KIND else None)
     if repair_kind:
         P.require(done.get("repair_kind")==repair_kind and done.get("repaired_keys")==[list(k) for k in sorted(keys)],
                   "REBASE_NARROW_COMPLETION_SCOPE")

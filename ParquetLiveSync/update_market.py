@@ -243,7 +243,7 @@ def quote_only_bucket_advisories(rows):
     return counts
 
 
-def verify_materialized_ohlc(rows, expected):
+def verify_materialized_ohlc(rows, expected, *, first_traded_open=False):
     """Verify materialized OHLCVA against official DAY, without price edits.
 
     Zero-volume intrabucket quote differences are advisory only. A quote
@@ -269,7 +269,16 @@ def verify_materialized_ohlc(rows, expected):
     # Validate precisely the bars that will be persisted and aggregated.
     # The final zero-volume 15:00 bar may carry the official closing price;
     # the last *traded* close is not necessarily the exchange closing price.
-    ohlc = {"open": rows[0]["open"],
+    opening = rows[0]["open"]
+    if first_traded_open:
+        # Only the opening comparison changes. Preserve the physical price
+        # envelope, official terminal close, turnover and every original bar.
+        if (rows[0]["volume"] != 0 or rows[0]["amount"] != 0
+                or not math.isclose(float(traded[0]["open"]), float(expected["open"]),
+                                    rel_tol=0, abs_tol=.005)):
+            raise ValueError("QMT zero-turnover opening lacks official DAY confirmation")
+        opening = traded[0]["open"]
+    ohlc = {"open": opening,
             "high": max(r["high"] for r in rows),
             "low": min(r["low"] for r in rows),
             "close": rows[-1]["close"]}
@@ -354,13 +363,27 @@ def normal_qmt_day(raw, code, day, expected, calibration, *, bj_gate=None,
                 "Independent official DAY materialized OHLC discrepancy: open",
                 "QMT materialized minute extrema exceed official DAY envelope"):
             raise
-        from reconcile_paid241_nov_day_exceptions import exception_detail
-        detail=exception_detail(materialized,expected,str(exc))
-        if detail["classification"]!="ZERO_TURNOVER_QUOTE_ONLY":
-            raise
+        first_trade = next((r for r in materialized if r["volume"] > 0 and r["amount"] > 0), None)
+        if (str(exc) == "Independent official DAY materialized OHLC discrepancy: open"
+                and materialized[0]["volume"] == materialized[0]["amount"] == 0
+                and first_trade is not None
+                and math.isclose(float(first_trade["open"]), float(expected["open"]),
+                                 rel_tol=0, abs_tol=.005)):
+            # Do not use traded-only close here: the final no-turnover bar
+            # can carry the official close, independently checked below.
+            # Any remaining hard error propagates; no fallback bypass.
+            verify_materialized_ohlc(materialized, expected, first_traded_open=True)
+            classification = "ZERO_TURNOVER_OPEN_WITH_OFFICIAL_TERMINAL_CLOSE"
+        else:
+            # Historical exception behavior stays unchanged.
+            from reconcile_paid241_nov_day_exceptions import exception_detail
+            detail=exception_detail(materialized,expected,str(exc))
+            if detail["classification"]!="ZERO_TURNOVER_QUOTE_ONLY":
+                raise
+            classification = detail["classification"]
         if day_advisory is not None:
             day_advisory.append({"symbol":L.normal_symbol(code),"reason":str(exc),
-                                 "classification":detail["classification"]})
+                                 "classification":classification})
     return accepted
 
 def fetch_one(xtdata, code, day):

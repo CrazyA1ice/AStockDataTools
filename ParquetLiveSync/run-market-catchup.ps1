@@ -46,6 +46,14 @@ Write-Host 'MARKET_CATCHUP_USE_EXISTING_UPDATE_ENGINE=TRUE'
 if($latest -gt $target){throw 'Accepted market ledger day exceeds 20:05 safe refresh cutoff'}
 if($latest -eq $target){
     Write-Host 'MARKET_CATCHUP_ALREADY_AT_TARGET=TRUE'
+    # A ledger date alone is not sufficient evidence of successful update.
+    $python=Join-Path $repo '.venv\Scripts\python.exe'
+    $verify=Join-Path $module 'market_existing_day_verification.py'
+    if(-not(Test-Path -LiteralPath $python -PathType Leaf) -or -not(Test-Path -LiteralPath $verify -PathType Leaf)){
+        throw 'Existing-day verification component unavailable'
+    }
+    & $python -B $verify --root $Root --work (Join-Path $module 'work') --target $target.ToString('yyyy-MM-dd')
+    if($LASTEXITCODE -ne 0){throw ('Existing-day physical verification failed: '+$LASTEXITCODE)}
     exit 0
 }
 $windows=0

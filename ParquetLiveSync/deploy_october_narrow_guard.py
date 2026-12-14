@@ -64,6 +64,16 @@ def replace_guard(prod,new,backup):
         if scratch is not None and scratch.exists():scratch.unlink()
     return "DEPLOYED"
 
+def check_transaction(work,tx):
+    body=safe_file(tx/"journal.json")
+    require(hashlib.sha256(body).hexdigest()==JOURNAL,"OCTOBER_JOURNAL_SHA")
+    doc=json.loads(body);workspace=work/"market_update"
+    require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
+    for filename,key in (("commits.json","minute_ledger"),("four_cycle_commits.json","derived_ledger")):
+        h=hashlib.sha256(safe_file(workspace/filename)).hexdigest()
+        require(h in (doc["entries"][key]["old"],doc["entries"][key]["new"]),
+                "STALE_TRANSACTION_LEDGER:"+filename)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--module",type=Path,required=True)
@@ -73,6 +83,7 @@ def main():
     work=module/"work";tx=work/"backtest_targeted_repair"/TX
     prod=module/"market_month_storage.py";new=Path(__file__).resolve().with_name(prod.name)
     check(prod,new)
+    check_transaction(work,tx)
     if not a.deploy:return 0
     import backtest_exact_gap_transaction_apply as A
     import live_sync as LIVE
@@ -82,14 +93,7 @@ def main():
     with LIVE.exclusive_writer():
         A.task_disabled()
         require(not daily_priority_window(),"DAILY_UPDATE_PRIORITY_WINDOW")
-        body=safe_file(tx/"journal.json")
-        require(hashlib.sha256(body).hexdigest()==JOURNAL,"OCTOBER_JOURNAL_SHA")
-        doc=json.loads(body);workspace=work/"market_update"
-        require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
-        for filename,key in (("commits.json","minute_ledger"),("four_cycle_commits.json","derived_ledger")):
-            h=hashlib.sha256(safe_file(workspace/filename)).hexdigest()
-            require(h in (doc["entries"][key]["old"],doc["entries"][key]["new"]),
-                    "STALE_TRANSACTION_LEDGER:"+filename)
+        check_transaction(work,tx)
         status=replace_guard(prod,new,tx/"production-market_month_storage-before.py")
         print("OCTOBER_GUARD_DEPLOY="+json.dumps(dict(status=status,blob=blob(safe_file(prod)),
             formal_market_files_written=False),sort_keys=True),flush=True)

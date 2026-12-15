@@ -11,7 +11,19 @@ if(-not(Test-Path -LiteralPath $work -PathType Container)){throw 'Missing canoni
 $old=$ErrorActionPreference
 try{
     $ErrorActionPreference='Continue'
-    & $python -u -B -c 'import subprocess,sys; sys.exit(subprocess.run([sys.executable,*sys.argv[1:]],timeout=180).returncode)' -u -B $script --root $Root --work $work --apply
+    $child=@'
+import subprocess,sys,time,json
+start=time.monotonic()
+print("QMT_DAILY_STATE_WATCHDOG_START="+json.dumps({"timeout_seconds":180}),flush=True)
+try:
+    result=subprocess.run([sys.executable,*sys.argv[1:]],timeout=180)
+except subprocess.TimeoutExpired:
+    print("QMT_DAILY_STATE_WATCHDOG_TIMEOUT="+json.dumps({"timeout_seconds":180,"elapsed_seconds":round(time.monotonic()-start,3),"stage_success":False}),flush=True)
+    sys.exit(124)
+print("QMT_DAILY_STATE_WATCHDOG_END="+json.dumps({"exit_code":result.returncode,"elapsed_seconds":round(time.monotonic()-start,3)}),flush=True)
+sys.exit(result.returncode)
+'@
+    & $python -u -B -c $child -u -B $script --root $Root --work $work --apply
     $code=$LASTEXITCODE
 }finally{$ErrorActionPreference=$old}
 if($code -ne 0){throw ('QMT daily state exit '+$code)}

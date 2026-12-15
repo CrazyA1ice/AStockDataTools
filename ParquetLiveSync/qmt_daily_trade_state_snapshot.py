@@ -143,32 +143,50 @@ def universe(xt):
               and len(codes)<=10000,"DAILY_STATE_UNIVERSE")
     return sorted(codes),coverage
 
-def collect(xt,codes,observed):
-    rows=[];errors=[]
+def collect(xt,codes,observed,*,progress=print):
+    rows=[];errors=[];clock=time.monotonic()
+    def emit(tag,**data):
+        progress(tag+"="+json.dumps(data,sort_keys=True))
+    emit("QMT_DAILY_STATE_COLLECT_START",expected=len(codes),batch_size=100,
+         observed_day=str(observed.date()))
     for i in range(0,len(codes),100):
         chunk=codes[i:i+100]
+        chunk_clock=time.monotonic()
+        emit("QMT_DAILY_STATE_BATCH_START",batch=i//100+1,completed=len(rows),
+             expected=len(codes),elapsed_seconds=round(chunk_clock-clock,3))
         try:
             ticks=xt.get_full_tick(chunk)
             require(isinstance(ticks,dict),"DAILY_STATE_TICK_RESPONSE")
         except Exception as exc:
             ticks={};errors.append({"api":"get_full_tick","batch":i//100,"error":type(exc).__name__+": "+str(exc)[:150]})
+        tick_seconds=round(time.monotonic()-chunk_clock,3)
+        detail_clock=time.monotonic()
         for code in chunk:
             try:detail=xt.get_instrument_detail(code)
             except Exception as exc:
                 detail=None;errors.append({"api":"get_instrument_detail","code":code,"error":type(exc).__name__+": "+str(exc)[:150]})
             rows.append(normalize(code,detail,ticks.get(code),observed))
+        emit("QMT_DAILY_STATE_BATCH_DONE",batch=i//100+1,completed=len(rows),
+             expected=len(codes),errors=len(errors),tick_seconds=tick_seconds,
+             detail_seconds=round(time.monotonic()-detail_clock,3),
+             elapsed_seconds=round(time.monotonic()-clock,3))
     return rows,errors
 
 def run(root,work,xt,apply):
     now=datetime.now(L.UTC8);day=now.date();clock=time.monotonic()
+    print("QMT_DAILY_STATE_PHASE=CALENDAR_START observed_at="+now.isoformat(),flush=True)
     calendar=trading_days(xt,day)
+    print("QMT_DAILY_STATE_PHASE=CALENDAR_DONE elapsed_seconds="+str(round(time.monotonic()-clock,3)),flush=True)
     if day not in calendar:
         print("QMT_DAILY_STATE="+json.dumps({"format":"qmt_daily_trade_state_snapshot_v1","status":"NON_TRADING_DAY_SKIP","observed_day":str(day),"calendar_recent_sessions":len(calendar),"qmt_download_calls":0,"formal_market_files_written":False}),flush=True);return
     if apply:
         require(now.hour>=15 and (now.hour>15 or now.minute>=30),"DAILY_STATE_PRE_CLOSE")
+        print("QMT_DAILY_STATE_PHASE=UNIVERSE_START",flush=True)
         codes,sectors=universe(xt)
+        print("QMT_DAILY_STATE_PHASE=UNIVERSE_DONE count="+str(len(codes))+
+              " elapsed_seconds="+str(round(time.monotonic()-clock,3)),flush=True)
     else:codes=list(SAMPLE);sectors={}
-    rows,errors=collect(xt,codes,now)
+    rows,errors=collect(xt,codes,now,progress=lambda line:print(line,flush=True))
     require(datetime.now(L.UTC8).date()==day,"DAILY_STATE_OBSERVATION_CROSSED_DATE")
     evidence=Counter(r["session_evidence"] for r in rows)
     report={"format":"qmt_daily_trade_state_snapshot_v1","observed_at":now.isoformat(),

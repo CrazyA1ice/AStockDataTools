@@ -49,4 +49,22 @@ class DailyStateTests(unittest.TestCase):
         self.assertEqual(codes,["000001.SZ","600001.SH","920002.BJ"])
         self.assertEqual(sectors,{"沪深A股":2,"北交所":1})
 
+    def test_progress_has_batch_boundaries_and_complete_coverage(self):
+        import json
+        class Xt:
+            def get_full_tick(self,codes):return {}
+            def get_instrument_detail(self,code):return None
+        codes=[f"{i:06d}.SZ" for i in range(201)]
+        lines=[]
+        rows,errors=A.collect(Xt(),codes,self.now,progress=lines.append)
+        self.assertEqual(len(rows),201)
+        self.assertEqual(errors,[])
+        starts=[json.loads(s.split("=",1)[1]) for s in lines if s.startswith("QMT_DAILY_STATE_BATCH_START=")]
+        ends=[json.loads(s.split("=",1)[1]) for s in lines if s.startswith("QMT_DAILY_STATE_BATCH_DONE=")]
+        self.assertEqual([x["completed"] for x in starts],[0,100,200])
+        self.assertEqual([x["completed"] for x in ends],[100,200,201])
+        self.assertTrue(all(x["expected"]==201 for x in ends))
+        self.assertTrue(all(x["tick_seconds"]>=0 and x["detail_seconds"]>=0 for x in ends))
+        self.assertFalse(any(x["authorize_execution"] for x in rows))
+
 if __name__=="__main__":unittest.main()

@@ -67,6 +67,7 @@ $stageRecords=[ordered]@{}
 $transcribing=$false
 $qmtPreflightStatus='NOT_RUN'
 $qmtPreflightAttempts=0
+$qmtPreflightElapsedSeconds=$null
 $stageNames=@('TRADE_STATE','EIGHT_PERIODS','FINANCIAL_DAILY','SECTORS','ADJUSTMENTS_ROTATING')
 if($HistoryOnly){$stageNames=@('EIGHT_PERIODS')}
 $runScope=if($HistoryOnly){'MARKET_HISTORY_ONLY_PRE_2005'}else{'ALL_FIVE_SECTIONS'}
@@ -74,6 +75,9 @@ function Invoke-MarketStage {
     param([string]$Label,[string]$Script,[string[]]$Arguments)
     $stageLog=Join-Path $work ('afternoon-'+$chinaNow.ToString('yyyyMMdd-HHmmss')+'-'+$Label+'.log')
     $code=-1
+    $stageStartedUtc=[datetime]::UtcNow
+    $stageClock=[Diagnostics.Stopwatch]::StartNew()
+    Write-Host ('MARKET_2005_STAGE_START_UTC='+$Label+' '+$stageStartedUtc.ToString('o'))
     Write-Host ('MARKET_1630_STEP_START='+$Label)
     Write-Host ('MARKET_2005_STEP_START='+$Label)
     try {
@@ -82,6 +86,10 @@ function Invoke-MarketStage {
         # A direct UTF-8 writer keeps the evidence lossless and streamed.
         $writer=[System.IO.StreamWriter]::new(
             $stageLog,$false,[System.Text.UTF8Encoding]::new($true))
+        # An open, buffered StreamWriter can show zero bytes for an active
+        # long-running stage. Flush every line so live diagnostics see progress.
+        $writer.AutoFlush=$true
+        $writer.WriteLine('MARKET_2005_STAGE_START_UTC='+$Label+' '+$stageStartedUtc.ToString('o'))
         $savedErrorActionPreference=$ErrorActionPreference
         try {
             # Windows PowerShell 5.1 translates native-process STDERR into
@@ -112,7 +120,13 @@ function Invoke-MarketStage {
         Write-Host ('MARKET_1630_STEP_FAILED='+$msg)
         Write-Host ('MARKET_2005_STEP_FAILED='+$msg)
     }finally{
-        $stageRecords[$Label]=@{exit_code=[int]$code;log_path=$stageLog}
+        $stageClock.Stop()
+        $stageFinishedUtc=[datetime]::UtcNow
+        $elapsed=[math]::Round($stageClock.Elapsed.TotalSeconds,3)
+        $stageRecords[$Label]=@{exit_code=[int]$code;log_path=$stageLog;
+            started_utc=$stageStartedUtc.ToString('o');finished_utc=$stageFinishedUtc.ToString('o');
+            elapsed_seconds=$elapsed}
+        Write-Host ('MARKET_2005_STAGE_FINISHED='+$Label+' exit='+$code+' elapsed_seconds='+$elapsed+' utc='+$stageFinishedUtc.ToString('o'))
     }
 }
 try {
@@ -153,10 +167,14 @@ try {
     # The child has its own 25-second hard timeout; six attempts are bounded
     # and the waits between attempts are exactly 10 seconds.
     $qmtPreflightStatus='CONNECTING'
+    $preflightClock=[Diagnostics.Stopwatch]::StartNew()
+    Write-Host ('MARKET_2005_QMT_PREFLIGHT_START_UTC='+[datetime]::UtcNow.ToString('o'))
     $python=Join-Path $repo '.venv\Scripts\python.exe'
     for($attempt=1;$attempt -le 6;$attempt++){
         $qmtPreflightAttempts=$attempt
+        $attemptClock=[Diagnostics.Stopwatch]::StartNew()
         Write-Host ('MARKET_2005_QMT_PREFLIGHT_ATTEMPT='+$attempt+'/6')
+        Write-Host ('MARKET_2005_QMT_PREFLIGHT_ATTEMPT_START_UTC='+[datetime]::UtcNow.ToString('o'))
         $code=-1
         $savedErrorActionPreference=$ErrorActionPreference
         try {
@@ -169,6 +187,8 @@ try {
         }finally{
             $ErrorActionPreference=$savedErrorActionPreference
         }
+        $attemptClock.Stop()
+        Write-Host ('MARKET_2005_QMT_PREFLIGHT_ATTEMPT_END='+$attempt+' exit='+$code+' elapsed_seconds='+[math]::Round($attemptClock.Elapsed.TotalSeconds,3)+' utc='+[datetime]::UtcNow.ToString('o'))
         if($code -eq 0){
             $qmtPreflightStatus='CONNECTED'
             Write-Host ('MARKET_2005_QMT_PREFLIGHT_CONNECTED_ATTEMPT='+$attempt)
@@ -180,6 +200,9 @@ try {
             Start-Sleep -Seconds 10
         }
     }
+    $preflightClock.Stop()
+    $qmtPreflightElapsedSeconds=[math]::Round($preflightClock.Elapsed.TotalSeconds,3)
+    Write-Host ('MARKET_2005_QMT_PREFLIGHT_ELAPSED_SECONDS='+$qmtPreflightElapsedSeconds)
     if($qmtPreflightStatus -ne 'CONNECTED'){
         $qmtPreflightStatus='QMT_SERVICE_UNAVAILABLE'
         Write-Host 'MARKET_2005_QMT_SERVICE_UNAVAILABLE=TRUE'
@@ -224,6 +247,7 @@ try {
         run_scope=$runScope
         qmt_preflight_status=$qmtPreflightStatus
         qmt_preflight_attempts=[int]$qmtPreflightAttempts
+        qmt_preflight_elapsed_seconds=$qmtPreflightElapsedSeconds
         qmt_probe_only_no_market_downloads=$true
         started_local=$started
         finished_local=(Get-Date).ToString('o')

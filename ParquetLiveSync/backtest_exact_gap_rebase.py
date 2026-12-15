@@ -35,7 +35,7 @@ def rebase(doc,keys,old_sha,new_sha,day_sha,*,journal_sha=A.JOURNAL_SHA,patch_sh
     proof.update(transaction_folder=transaction_folder,patch_folder=patch_folder)
     if repair_kind is not None:
         proof['repair_kind']=repair_kind
-        P.require(P.residual_oct_proof(proof) if repair_kind==P.RESIDUAL_OCT_KIND
+        P.require(P.residual_history_proof(proof) if repair_kind==P.RESIDUAL_OCT_KIND
                   else P.narrow_history_proof(proof),"REBASE_NARROW_EXACT_PIN")
     month_chain=[p for p in previous if p["month"]==month]
     if source==new_sha:
@@ -116,7 +116,7 @@ def run(root,work,*,folder=None,patch_dir=None,journal_sha=None):
     P.require(A.sha(M.month_path(base,"1min",other))==original["report"]["minute_sha256"][other]
               and A.sha(M.month_path(base,"day",other))==original["report"]["day_sha256"][other],"OTHER_MONTH_DRIFT")
     patch_doc=P.load(patch_dir/"receipt.json")
-    repair_kind=(P.RESIDUAL_OCT_KIND if patch_dir.name==P.RESIDUAL_OCT_PATCH
+    repair_kind=(P.RESIDUAL_OCT_KIND if patch_dir.name in (P.RESIDUAL_OCT_PATCH,P.RESIDUAL_NOV_PATCH)
                  else P.NARROW_KIND if patch_doc.get("repair_kind")==P.NARROW_KIND else None)
     if repair_kind:
         P.require(done.get("repair_kind")==repair_kind and done.get("repaired_keys")==[list(k) for k in sorted(keys)],

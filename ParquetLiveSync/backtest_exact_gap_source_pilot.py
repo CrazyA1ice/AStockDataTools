@@ -188,11 +188,36 @@ def residual_oct_proof(proof):
         and len(keys)==35
         and hashlib.sha256(json.dumps(keys,sort_keys=True,separators=(",",":")).encode()).hexdigest()==RESIDUAL_OCT_KEYS_SHA)
 
+RESIDUAL_NOV_JOURNAL_SHA="484cf55cc0ba3407251c3c9823018ea47e5a757db8f7935d35c9fd52fa6b8b36"
+RESIDUAL_NOV_PATCH_SHA="044371634f38c433bae8f0b5941527a93802f6f160e895eeaed4609f06124772"
+RESIDUAL_NOV_NEW_SHA="d2ec3c644f7091762ffc56ccb9e5b45c5177f57acaa892f273083848267f1b2e"
+RESIDUAL_NOV_TX="exact-append-transaction-20261215-103711-545823"
+RESIDUAL_NOV_PATCH="residual-strict-five-period-20261214-230203-424148"
+# Exact sorted strict-key digest computed from the owner's 144-key review log.
+RESIDUAL_NOV_KEYS_SHA="73a28243ad898d8bb5a5c55c7fb5b1b6021097e441f6f4d6bc9fb8c3b7bfd285"
+
+def residual_nov_proof(proof):
+    keys=proof.get("committed_keys",[])
+    return (proof.get("repair_kind")==RESIDUAL_OCT_KIND
+        and proof.get("month")=="2026-11"
+        and proof.get("journal_sha256")==RESIDUAL_NOV_JOURNAL_SHA
+        and proof.get("patch_receipt_sha256")==RESIDUAL_NOV_PATCH_SHA
+        and proof.get("old_minute_sha256")==NARROW_NOV_NEW_SHA
+        and proof.get("new_minute_sha256")==RESIDUAL_NOV_NEW_SHA
+        and proof.get("day_sha256")==NARROW_NOV_DAY_SHA
+        and proof.get("transaction_folder")==RESIDUAL_NOV_TX
+        and proof.get("patch_folder")==RESIDUAL_NOV_PATCH
+        and len(keys)==13
+        and hashlib.sha256(json.dumps(keys,sort_keys=True,separators=(",",":")).encode()).hexdigest()==RESIDUAL_NOV_KEYS_SHA)
+
+def residual_history_proof(proof):
+    return residual_oct_proof(proof) or residual_nov_proof(proof)
+
 def committed_probe_evidence(report,month,key,classification):
     if classification=="VERIFIED_PRIVATE_241":
         return True
     if isinstance(classification,str) and classification.startswith("UNRESOLVED:") and "QMT_NOT_EXACT_241_GRID" in classification:
-        return any(residual_oct_proof(p) and p["month"]==month
+        return any(residual_history_proof(p) and p["month"]==month
                    and list(key) in p["committed_keys"] for p in rebase_chain(report))
     if not (isinstance(classification,str) and classification.startswith("UNRESOLVED:")
             and classification.endswith("Independent official DAY materialized OHLC discrepancy: open")):

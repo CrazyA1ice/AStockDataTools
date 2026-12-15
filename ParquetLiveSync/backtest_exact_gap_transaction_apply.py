@@ -130,7 +130,9 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
         P.require(folder.name==TRANSACTION_FOLDER,"FIRST_TRANSACTION_SCOPE")
     P.require(patch_dir is not None and isinstance(journal_sha,str)
               and re.fullmatch(r"[0-9a-f]{64}",journal_sha),"EXPLICIT_JOURNAL_PIN_REQUIRED")
-    residual=(patch_dir.name==P.RESIDUAL_OCT_PATCH)
+    residual_oct=patch_dir.name==P.RESIDUAL_OCT_PATCH
+    residual_nov=patch_dir.name==P.RESIDUAL_NOV_PATCH
+    residual=residual_oct or residual_nov
     for path,prefix in ((folder,"exact-append-transaction-"),(patch_dir,"residual-strict-five-period-" if residual else "exact-five-period-patch-")):
         P.require(path.resolve().parent==work.resolve() and path.name.startswith(prefix)
                   and not path.is_symlink(),"TRANSACTION_OR_PATCH_SCOPE")
@@ -144,17 +146,20 @@ def binding(work,folder,patch_dir=None,journal_sha=None):
     P.require(month in (T.MONTH,T.OCT,T.DEC),"OWNER_JOURNAL_MONTH")
     patch_doc=P.load(pp)
     if residual:
-        m,keys=T.validate_residual_october_scope(patch_doc,month,patch_dir.name,patch_sha)
-        P.require(P.residual_oct_proof(dict(repair_kind=doc.get("repair_kind"),month=month,
+        validate=T.validate_residual_november_scope if residual_nov else T.validate_residual_october_scope
+        proof_check=P.residual_nov_proof if residual_nov else P.residual_oct_proof
+        m,keys=validate(patch_doc,month,patch_dir.name,patch_sha)
+        P.require(proof_check(dict(repair_kind=doc.get("repair_kind"),month=month,
             journal_sha256=journal_sha,patch_receipt_sha256=patch_sha,
             old_minute_sha256=doc["entries"]["1min"]["old"],new_minute_sha256=doc["entries"]["1min"]["new"],
             day_sha256=m["day_sha256"],transaction_folder=folder.name,patch_folder=patch_dir.name,
             committed_keys=[list(k) for k in sorted(keys)]))
-            and doc.get("append_authorized") is False and doc.get("production_guard_required") is True
-            and doc.get("minute_report_sha256")==T.RESIDUAL_OCT_REPORT_SHA
+            and doc.get("append_authorized") is False
+            and doc.get("production_guard_required") is (not residual_nov)
+            and doc.get("minute_report_sha256")==(T.RESIDUAL_NOV_REPORT_SHA if residual_nov else T.RESIDUAL_OCT_REPORT_SHA)
             and doc.get("source_receipt_sha256")==patch_doc["source_receipt_sha256"]
             and doc.get("source_candidate_sha256")==patch_doc["source_candidate_sha256"],
-            "RESIDUAL_OCTOBER_OWNER_PIN")
+            "RESIDUAL_HISTORY_OWNER_PIN")
     else:
         m,keys=T.validate_scope(patch_doc,month)
     if patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND:
@@ -200,7 +205,8 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     patch_dir=patch_dir or work/PATCH_FOLDER
     patch_doc=P.load(patch_dir/"receipt.json")
     narrow=patch_doc.get("repair_kind")==T.NARROW_HISTORY_KIND
-    residual=patch_dir.name==P.RESIDUAL_OCT_PATCH
+    residual_nov=patch_dir.name==P.RESIDUAL_NOV_PATCH
+    residual=patch_dir.name==P.RESIDUAL_OCT_PATCH or residual_nov
     targets={p:M.month_path(base,p,month) for p in T.PERIOD_COUNTS}
     for p in D.PERIODS: targets["tx_"+p]=F.txpath(workspace,p,month)
     targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
@@ -225,11 +231,15 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
                       "NARROW_OCTOBER_NOVEMBER_REBASE_REQUIRED")
             P.require(sha(work/("minute-exact-review-pre-append-"+original_report_sha+".json"))==original_report_sha,
                       "NARROW_OCTOBER_ORIGINAL_REPORT_CHANGED")
-        expected_report_sha=(T.RESIDUAL_OCT_REPORT_SHA if residual else
+        expected_report_sha=(T.RESIDUAL_NOV_REPORT_SHA if residual_nov else
+                             T.RESIDUAL_OCT_REPORT_SHA if residual else
                              P.NARROW_NOV_REBASED_REPORT_SHA if month==T.OCT else original_report_sha)
         if current_report_sha==expected_report_sha:
             classes=C.classify_keys(work,jobs,report)
-            if residual:
+            if residual_nov:
+                T.validate_residual_november_report(report,classes,keys,current_report_sha,
+                    sha(work/("minute-exact-review-pre-append-"+T.RESIDUAL_OCT_REPORT_SHA+".json")))
+            elif residual:
                 P.require(all(classes.get(k)=="QMT_INCOMPLETE_GRID" for k in keys)
                     and any(P.narrow_oct_proof(p) for p in P.rebase_chain(report)),
                     "RESIDUAL_OCTOBER_CLASSIFICATION_SCOPE")
@@ -237,7 +247,7 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
                 P.require(keys=={k for k,v in classes.items() if k[0][:7]==month and v=="OPEN_PRICE_CONFLICT"},
                           "NARROW_HISTORY_EXACT_CLASSIFICATION_SCOPE")
         else:
-            proof_check=P.residual_oct_proof if residual else P.narrow_history_proof
+            proof_check=P.residual_history_proof if residual else P.narrow_history_proof
             P.require(all(v=="NEW" for v in states.values())
                       and any(proof_check(p) and {tuple(k) for k in p["committed_keys"]}==keys
                               for p in P.rebase_chain(report)),"NARROW_HISTORY_REPORT_CHANGED")
@@ -290,6 +300,14 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
             P.require(set(actual)==keys and len(actual[T.DEC_KEY])==n
                       and signature(actual[T.DEC_KEY])==signature(expected),
                       "DECEMBER_STAGED_KEY_VALUES:"+p)
+    if residual_nov:
+        verify_residual_november_other_month(base,work,folder,S,D,M)
+        staged=S._json(folder/"minute_ledger.json")["periods"]["1min"][month]
+        P.require(staged.get("minute_grid_contract")==S.PAID_241_CONTRACT
+            and staged.get("sha256")==P.RESIDUAL_NOV_NEW_SHA
+            and staged.get("rows")==27598838
+            and "EXACT_GAP_APPEND:"+P.RESIDUAL_NOV_PATCH_SHA in staged.get("sources",[]),
+            "RESIDUAL_NOVEMBER_STAGED_CONTRACT")
     if month==T.OCT:
         staged=S._json(folder/"minute_ledger.json")["periods"]["1min"][month]
         P.require(S.accepted_historical_contract(month,staged)
@@ -328,6 +346,8 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     for p in D.PERIODS:
         e=derived["months"][p][month]
         P.require(e["sha256"]==doc["entries"][p]["new"] and e["source_month_sha256"]==entry["sha256"],"FINAL_DERIVED_LEDGER:"+p)
+    if residual_nov:
+        verify_residual_november_other_month(base,work,folder,S,D,M)
     result={"format":T.FORMAT,"status":"EXACT_FIVE_PERIOD_APPEND_COMMITTED",
             "journal_sha256":journal_sha,"stockdays":stockdays,
             "added_rows":{p:c["added"] for p,c in doc["counts"].items()},
@@ -346,6 +366,75 @@ def run(root,work,folder,*,apply=False,patch_dir=None,journal_sha=None):
     S._save(folder/"complete.json",result)
     print("EXACT_APPEND_APPLY_RESULT="+json.dumps(result,sort_keys=True),flush=True)
     return result
+
+def verify_residual_november_other_month(base,work,folder,S,D,M):
+    """The deployed October guard and every non-November ledger entry stay intact."""
+    P.require(sha(work.parent.parent/"market_month_storage.py")==sha(Path(S.__file__))
+        == "4dffc4a2e8df70460836332bfb636b0fa0ef67a7da0f7e2b1b264fdb0e83904c",
+        "RESIDUAL_NOVEMBER_PRODUCTION_STORAGE_GUARD")
+    workspace=work.parent/"market_update"
+    old=S._json(folder/"backups"/"minute_ledger.json")
+    new=S._json(folder/"minute_ledger.json")
+    # Compare whole ledger after removing only the November 1min record.
+    for ledger in (old,new):
+        ledger["periods"]["1min"].pop(T.MONTH)
+    P.require(old==new,"RESIDUAL_NOVEMBER_UNRELATED_MINUTE_LEDGER")
+    oct_entry=old["periods"]["1min"][T.OCT]
+    P.require(S.accepted_historical_contract(T.OCT,oct_entry)
+        and oct_entry["sha256"]==P.RESIDUAL_OCT_NEW_SHA
+        and sha(M.month_path(base,"1min",T.OCT))==P.RESIDUAL_OCT_NEW_SHA
+        and sha(M.month_path(base,"day",T.OCT))==T.OCT_DAY_SHA,
+        "RESIDUAL_NOVEMBER_OCTOBER_SOURCE")
+    old=S._json(folder/"backups"/"derived_ledger.json")
+    new=S._json(folder/"derived_ledger.json")
+    for ledger in (old,new):
+        for p in D.PERIODS:ledger["months"][p].pop(T.MONTH)
+    P.require(old==new,"RESIDUAL_NOVEMBER_UNRELATED_DERIVED_LEDGER")
+    for p in D.PERIODS:
+        e=old["months"][p][T.OCT]
+        P.require(e["source_month_sha256"]==P.RESIDUAL_OCT_NEW_SHA
+            and sha(M.month_path(base,p,T.OCT))==e["sha256"],
+            "RESIDUAL_NOVEMBER_OCTOBER_DERIVED:"+p)
+
+def check_residual_november_unapplied(root,work,folder,patch_dir,journal_sha):
+    """Recovery-only: prove all old targets and production contract before re-enabling."""
+    import local_layout as L
+    import market_month_storage as S
+    import market_derived_cycles as D
+    import finish_paid241_cutover as F
+    import backtest_targeted_market_contract as M
+    base=L.storage_root(root);workspace=work.parent/"market_update"
+    doc,m,keys,journal_sha,patch_sha,day_sha,stockdays=binding(work,folder,patch_dir,journal_sha)
+    P.require(doc["month"]==T.MONTH and journal_sha==P.RESIDUAL_NOV_JOURNAL_SHA
+        and doc["root"]==str(base.resolve()),"RECOVERY_NOVEMBER_SCOPE")
+    task_disabled()
+    P.require(not list(workspace.glob("intent-*.json")),"UNRESOLVED_UPDATER_INTENT")
+    targets={p:M.month_path(base,p,T.MONTH) for p in T.PERIOD_COUNTS}
+    for p in D.PERIODS:targets["tx_"+p]=F.txpath(workspace,p,T.MONTH)
+    targets.update(minute_ledger=workspace/"commits.json",derived_ledger=workspace/"four_cycle_commits.json")
+    P.require(set(targets)==set(doc["entries"]),"RECOVERY_TARGET_SCOPE")
+    P.require(all(sha(v)==doc["entries"][k]["old"] for k,v in targets.items()),
+        "RECOVERY_TRANSACTION_NOT_ENTIRELY_UNAPPLIED")
+    P.require(sha(work/"minute-exact-review.json")==T.RESIDUAL_NOV_REPORT_SHA
+        and sha(M.month_path(base,"day",T.MONTH))==day_sha,"RECOVERY_SOURCE_CHANGED")
+    verify_narrow_gate(work.parent.parent/"update_market.py",Path(__file__).with_name("update_market.py"),T.NARROW_GATE_SHA)
+    verify_residual_november_other_month(base,work,folder,S,D,M)
+    state=S.state_for(root,workspace=workspace)
+    entry=state["periods"]["1min"][T.MONTH]
+    P.require(entry.get("minute_grid_contract")==S.PAID_241_CONTRACT
+        and entry["sha256"]==P.NARROW_NOV_NEW_SHA and entry["rows"]==27595705,
+        "RECOVERY_OLD_MINUTE_CONTRACT")
+    derived=D._ledger(root,workspace)
+    for p in D.PERIODS:
+        e=derived["months"][p][T.MONTH]
+        P.require(e["sha256"]==doc["entries"][p]["old"] and e["source_month_sha256"]==entry["sha256"],
+            "RECOVERY_OLD_DERIVED:"+p)
+    P.require(all(sha(v)==doc["entries"][k]["old"] for k,v in targets.items()),
+        "RECOVERY_TARGET_CHANGED")
+    print("NOVEMBER_SAFE_TO_RESUME="+json.dumps(dict(
+        status="ALL_TARGETS_OLD_AND_PRODUCTION_GUARD_ACCEPTS_OLD_CONTRACT",
+        journal_sha256=journal_sha,targets_verified=len(targets),formal_market_files_written=False),
+        sort_keys=True),flush=True)
 
 def check_october_unapplied(root,work,folder,patch_dir,journal_sha):
     """Recovery-only proof that daily updates may safely resume on old data.
@@ -407,7 +496,8 @@ def main():
     LIVE.WORK=a.work.resolve().parent
     with LIVE.exclusive_writer():
         if a.check_unapplied:
-            check_october_unapplied(a.root,a.work,a.transaction_dir,a.patch_dir,a.journal_sha256)
+            check=check_residual_november_unapplied if a.journal_sha256==P.RESIDUAL_NOV_JOURNAL_SHA else check_october_unapplied
+            check(a.root,a.work,a.transaction_dir,a.patch_dir,a.journal_sha256)
         else:
             run(a.root,a.work,a.transaction_dir,apply=a.apply,patch_dir=a.patch_dir,journal_sha=a.journal_sha256)
 

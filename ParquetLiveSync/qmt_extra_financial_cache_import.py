@@ -203,8 +203,16 @@ def _plan_symbol(extra, code, asof, source, *,
                 extra, capital_extension_workspace, code, asof, saved, fresh, _rows)
             if extension_proof is not None:
                 exception_proof = extension_proof
+        revision_proof = None
+        if (exception_proof is None and capital_approved_symbol == code
+                and capital_extension_workspace is not None):
+            from financial_targeted_revision_guard import validate_if_active
+            revision_proof = validate_if_active(
+                extra, capital_extension_workspace, code, table, asof, saved, fresh, _rows)
         if missing:
-            if table == "Capital" and (capital_policy is not None or
+            if revision_proof is not None and revision_proof.get("finite_revision_verified"):
+                pass
+            elif table == "Capital" and (capital_policy is not None or
                     (exception_proof is not None and exception_proof.get("finite_extension_verified"))):
                 # validate_policy already checked every original raw row,
                 # date and business field; the other eight still use strict.
@@ -232,7 +240,7 @@ def _plan_symbol(extra, code, asof, source, *,
         # merely because older immutable variants remain in the union.
         action = ("NO_SOURCE_RECORDS" if not fresh and old_date is None else
                   "UNCHANGED" if (saved == current or
-                     (exception_proof is not None and not (current - saved)))
+                     ((exception_proof is not None or revision_proof is not None) and not (current - saved)))
                   else "CREATE_VERSION")
         result[table] = {"rows": len(fresh), "previous_rows": sum(saved.values()),
                          "action": action, "previous_asof": old_date,
@@ -252,6 +260,8 @@ def _plan_symbol(extra, code, asof, source, *,
                 # policy reader; never imply this is apply authorization.
                 result[table]["scoped_m_quarter_semantic_exception"][
                     "allowed_report_dates"] = exception_proof["allowed_report_dates"]
+        if revision_proof is not None:
+            result[table]["scoped_observation_revision"] = revision_proof
         if action == "CREATE_VERSION":
             staged[table] = fresh
     return result, staged

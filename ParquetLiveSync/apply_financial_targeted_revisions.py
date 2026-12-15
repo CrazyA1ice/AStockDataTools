@@ -144,7 +144,8 @@ def rebase_postimage(before,extra,frozen,codes):
     require(state["root"]==str(extra.resolve()),"REVISION_REBASE_POST_ROOT")
     require(bool(codes),"REVISION_REBASE_EMPTY")
     for code in codes:
-        require(state["pending"].get(code)==frozen["pending"].get(code)
+        require(code in state["pending"] and code in frozen["pending"]
+            and state["pending"][code]==frozen["pending"][code]
             and state["pending"][code]["reason"]=="SOURCE_HISTORY_CONFLICT","REVISION_REBASE_ENTRY_DRIFT")
         del state["pending"][code]
     return P.encode(state)
@@ -200,6 +201,7 @@ def run(root,module,apply,summary_sha,rebase=False):
             "REVISION_APPLY_MODE_MISMATCH")
         frozen=None;skipped={};eligible=set(manifest["stocks"])
         if rebase:
+            I._state(extra,workspace)  # production schema and identity validation under lock
             frozen,_,_,_=C.frozen(workspace)
             state=json.loads(before.decode("utf-8-sig"))
             require(state["root"]==str(extra.resolve()),"REVISION_REBASE_ROOT")

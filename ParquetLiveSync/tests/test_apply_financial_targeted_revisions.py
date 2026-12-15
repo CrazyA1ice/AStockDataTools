@@ -19,7 +19,7 @@ class RevisionApplyTests(unittest.TestCase):
         self.assertTrue(G.holder_replay(p,old,cur,saved,cur,G.ASOF)["finite_revision_verified"])
         more=cur|I._rows([dict(b,name="B")])
         self.assertTrue(G.holder_replay(p,old,cur,saved,more,"2026-12-16")["finite_revision_verified"])
-        for invalid,asof in ((more,G.ASOF),(old,"2026-12-16"),(cur|I._rows([dict(b,type="another")]),"2026-12-16")):
+        for invalid,asof in ((more,G.ASOF),(old,"2026-12-16"),(cur|I._rows([dict(b,type="another")]),"2026-12-16"),(old|cur,"2026-12-16")):
             with self.assertRaises(ValueError):G.holder_replay(p,old,cur,saved,invalid,asof)
     def test_type_policy_cannot_hide_business_change(self):
         a=dict(name="A",type="old",quantity=10);b=dict(a,type="new")

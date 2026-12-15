@@ -115,9 +115,13 @@ def holder_replay(policy,old,approved,saved,current,asof):
         and not ((old|approved)-saved) and not (approved-current)
         and not ((saved-current)-allowed),"REVISION_TYPE_UNAPPROVED_LOSS")
     require(asof!=ASOF or current==approved,"REVISION_TYPE_SAME_DAY")
-    # Never allow an unapproved additional type variant for a paired record.
-    for raw in current-saved:
-        require(type_projection(raw) not in projections,"REVISION_TYPE_NEW_VARIANT")
+    # Freeze the approved multiset at each paired projection, even when an
+    # old superseded type reappears (it is already in saved, so testing only
+    # current-saved would miss that ambiguity).
+    def affected(rows):
+        return Counter({raw:n for raw,n in rows.items()
+            if "type" in json.loads(raw) and type_projection(raw) in projections})
+    require(affected(current)==affected(approved),"REVISION_TYPE_NEW_VARIANT")
     return dict(finite_revision_verified=True,revision_kind="holder_type",
         historical_variant_differences=sum((saved-current).values()),semantic_equivalence_certified=False)
 

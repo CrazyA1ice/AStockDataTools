@@ -8,6 +8,8 @@ from __future__ import annotations
 import argparse,json,sys,subprocess
 from pathlib import Path
 from collections import Counter
+from contextlib import ExitStack
+import errno
 from datetime import datetime,timedelta,timezone
 import apply_capital_extension_transaction as A
 import apply_capital_extension_batch as P
@@ -83,6 +85,29 @@ def defer(module,phase,apply):
     status(module)
     return 75
 
+def acquire_writer(stack,exclusive_writer):
+    # Only catch the exact production lock-acquisition failure. Exceptions
+    # raised by the transaction body or lock release must still propagate.
+    try:
+        stack.enter_context(exclusive_writer())
+    except ValueError as exc:
+        cause=exc.__cause__
+        if (str(exc)=="Another Parquet GUI/CLI update is already running"
+                and isinstance(cause,OSError)
+                and cause.errno in (errno.EACCES,errno.EAGAIN)):
+            return False
+        raise
+    return True
+
+def writer_busy(module):
+    print("FINANCIAL_REVISION_DEFERRED="+json.dumps(dict(
+        status="CANONICAL_WRITER_BUSY",phase="ACQUIRE_WRITER",
+        china_now=datetime.now(CHINA).isoformat(),
+        formal_files_written_this_invocation=False,
+        qmt_cache_reads=0,qmt_download_calls=0),sort_keys=True),flush=True)
+    status(module)
+    return 75
+
 def postimage(before,extra,codes):
     require(A.sha_bytes(before)==LEDGER_SHA,"REVISION_APPLY_LEDGER_PIN")
     state=json.loads(before.decode("utf-8-sig"))
@@ -131,7 +156,9 @@ def run(root,module,apply,summary_sha):
     backup=out/"ledger.before.json";after=out/"ledger.after.json"
     deploy=out/"importer.before.py";receipt=out/"apply-receipt.json";intent=out/"apply-intent.json"
     for p in (out,ledger,backup,after,deploy,receipt,intent):E._path_check(p)
-    with E.LIVE.exclusive_writer():
+    with ExitStack() as stack:
+        if not acquire_writer(stack,E.LIVE.exclusive_writer):
+            return writer_busy(module)
         manifest=G.summary(workspace)
         live=ledger.read_bytes();before=backup.read_bytes() if backup.exists() else live
         require(A.sha_bytes(before)==LEDGER_SHA,"REVISION_APPLY_LEDGER_DRIFT")

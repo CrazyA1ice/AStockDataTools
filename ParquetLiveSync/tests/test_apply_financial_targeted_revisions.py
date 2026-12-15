@@ -60,6 +60,34 @@ class RevisionApplyTests(unittest.TestCase):
         self.assertEqual(window_status(at(15,23,45),True),"APPLY_START_BUFFER")
         self.assertEqual(window_status(at(16,10,0),True),"OBSERVATION_DATE_CHANGED")
         self.assertEqual(window_status(at(16,10,0)),"READY")
+    def test_writer_contention_only_defers_on_acquisition(self):
+        from contextlib import contextmanager,ExitStack
+        from apply_financial_targeted_revisions import acquire_writer
+        import errno
+        @contextmanager
+        def busy():
+            try:raise PermissionError(errno.EACCES,"locked")
+            except OSError as exc:
+                raise ValueError("Another Parquet GUI/CLI update is already running") from exc
+            yield
+        @contextmanager
+        def invalid():
+            raise ValueError("Linked Parquet updater workspace/lock refused")
+            yield
+        released=[]
+        @contextmanager
+        def free():
+            try:yield
+            finally:released.append(True)
+        with ExitStack() as stack:
+            self.assertFalse(acquire_writer(stack,busy))
+            with self.assertRaisesRegex(ValueError,"Linked"):
+                acquire_writer(stack,invalid)
+        with self.assertRaisesRegex(ValueError,"transaction body"):
+            with ExitStack() as stack:
+                self.assertTrue(acquire_writer(stack,free))
+                raise ValueError("transaction body")
+        self.assertEqual(released,[True])
     def test_driver_import_isolated(self):
         r=subprocess.run([sys.executable,"-B","-c","import sys;import apply_financial_targeted_revisions;assert 'qmt_extra_data' not in sys.modules;assert 'qmt_extra_financial_cache_import' not in sys.modules"],cwd=str(Path(__file__).resolve().parents[1]),capture_output=True,text=True)
         self.assertEqual(r.returncode,0,r.stderr)

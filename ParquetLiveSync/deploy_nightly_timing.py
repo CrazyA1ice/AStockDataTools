@@ -20,6 +20,13 @@ BASE="5484a99e22e6f11a28afde5e39dee77e942a6a84"
 FILES=("scheduled-afternoon-update.ps1","qmt_daily_trade_state_snapshot.py",
        "run-qmt-daily-state.ps1","qmt_daily_state_watchdog.py")
 NEW=FILES[-1]
+CACHE_BASE="55f7135150560e318a343dd2f5ac4bf1abbeb9ba"
+CACHE_FILES=("update_market.py",)
+
+def component_scope(component):
+    if component=="timing":return BASE,FILES,"NIGHTLY_TIMING","nightly-timing-deploy"
+    if component=="cache-batch":return CACHE_BASE,CACHE_FILES,"DAILY_CACHE_BATCH","daily-cache-batch-deploy"
+    raise ValueError("UNSUPPORTED_DEPLOYMENT_COMPONENT")
 
 def require(ok,message):
     if not ok:raise ValueError(message)
@@ -54,16 +61,16 @@ def merge(name,old,base,incoming,folder):
 def safe(path):
     require(not any(p.is_symlink() for p in (path,*path.parents)),"NIGHTLY_TIMING_LINK")
 
-def prepare(module,checkout,folder):
+def prepare(module,checkout,folder,*,base_ref=BASE,files=FILES):
     head=subprocess.check_output(["git","-C",str(checkout.parent),"rev-parse","HEAD"]).decode().strip()
     old={};new={}
-    for name in FILES:
+    for name in files:
         dst=module/name;src=checkout/name;safe(dst);safe(src)
         incoming=src.read_bytes()
         require(norm(incoming)==norm(tracked(checkout.parent,head,name)),
             "NIGHTLY_TIMING_CHECKOUT_DRIFT:"+name)
         old[name]=dst.read_bytes() if dst.exists() else None
-        base=None if name==NEW else tracked(checkout.parent,BASE,name)
+        base=None if name==NEW else tracked(checkout.parent,base_ref,name)
         new[name]=merge(name,old[name],base,incoming,folder)
         stage=folder/name;stage.write_bytes(new[name])
         if name.endswith(".py"):ast.parse(new[name])
@@ -79,35 +86,36 @@ def window(now=None):
     zone=timezone(timedelta(hours=8));now=datetime.now(zone) if now is None else now.astimezone(zone)
     return not daily_priority_window(now) and not daily_priority_window(now+timedelta(minutes=5))
 
-def run(module,apply):
+def run(module,apply,component="timing"):
+    base_ref,files,label,backup_dir=component_scope(component)
     module=module.resolve();checkout=Path(__file__).resolve().parent
     require(module!=checkout and (module.parent/".git").is_dir(),"NIGHTLY_TIMING_CANONICAL")
-    if not window():print("NIGHTLY_TIMING_DEFERRED=PRIORITY_WINDOW",flush=True);return 75
+    if not window():print(label+"_DEFERRED=PRIORITY_WINDOW",flush=True);return 75
     sys.path.insert(0,str(module))
     import live_sync as LIVE
     require(Path(LIVE.__file__).resolve()==module/"live_sync.py"
         and LIVE.WORK.resolve()==module/"work","NIGHTLY_TIMING_LIVE_SCOPE")
     with ExitStack() as stack:
         if not acquire_writer(stack,LIVE.exclusive_writer):
-            print("NIGHTLY_TIMING_DEFERRED=CANONICAL_WRITER_BUSY",flush=True);return 75
-        if not window():print("NIGHTLY_TIMING_DEFERRED=PRIORITY_WINDOW",flush=True);return 75
+            print(label+"_DEFERRED=CANONICAL_WRITER_BUSY",flush=True);return 75
+        if not window():print(label+"_DEFERRED=PRIORITY_WINDOW",flush=True);return 75
         with tempfile.TemporaryDirectory() as tmp:
-            old,new=prepare(module,checkout,Path(tmp))
-        changed=[name for name in FILES if old[name]!=new[name]]
+            old,new=prepare(module,checkout,Path(tmp),base_ref=base_ref,files=files)
+        changed=[name for name in files if old[name]!=new[name]]
         result=dict(status="PASS",changed=changed,
             old_sha256={n:sha(b) if b is not None else None for n,b in old.items()},
             new_sha256={n:sha(b) for n,b in new.items()},qmt_calls=0,formal_data_written=False)
         if not apply:
-            print("NIGHTLY_TIMING_PREFLIGHT="+json.dumps(result,sort_keys=True),flush=True);return 0
+            print(label+"_PREFLIGHT="+json.dumps(result,sort_keys=True),flush=True);return 0
         A.check_tasks(module)
         require(window(),"NIGHTLY_TIMING_PRIORITY")
-        for name in FILES:
+        for name in files:
             path=module/name;safe(path)
             require((path.read_bytes() if path.exists() else None)==old[name],"NIGHTLY_TIMING_PREIMAGE_DRIFT")
         if not changed:
-            print("NIGHTLY_TIMING_DEPLOY="+json.dumps(dict(result,status="ALREADY_CURRENT"),sort_keys=True),flush=True);return 0
+            print(label+"_DEPLOY="+json.dumps(dict(result,status="ALREADY_CURRENT"),sort_keys=True),flush=True);return 0
         stamp=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        backup=module/"work"/"nightly-timing-deploy"/stamp;safe(backup);backup.mkdir(parents=True,exist_ok=False)
+        backup=module/"work"/backup_dir/stamp;safe(backup);backup.mkdir(parents=True,exist_ok=False)
         for name in changed:
             if old[name] is not None:A.atomic_new(backup/name,old[name])
         A.atomic_new(backup/"intent.json",json.dumps(result,sort_keys=True).encode("utf-8"))
@@ -130,11 +138,12 @@ def run(module,apply):
             raise
         result.update(status="DEPLOYED",backup=str(backup))
         A.atomic_new(backup/"receipt.json",json.dumps(result,sort_keys=True).encode("utf-8"))
-        print("NIGHTLY_TIMING_DEPLOY="+json.dumps(result,sort_keys=True),flush=True)
+        print(label+"_DEPLOY="+json.dumps(result,sort_keys=True),flush=True)
         return 0
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--module",type=Path,required=True);p.add_argument("--apply",action="store_true")
-    a=p.parse_args();return run(a.module,a.apply)
+    p.add_argument("--component",choices=("timing","cache-batch"),default="timing")
+    a=p.parse_args();return run(a.module,a.apply,a.component)
 if __name__=="__main__":sys.exit(main())

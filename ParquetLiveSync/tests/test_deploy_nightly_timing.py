@@ -39,4 +39,12 @@ class TimingDeployTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(D.merge("x.ps1",b"\xef\xbb\xbfhello\r\n",b"old\n",b"hello\n",Path(tmp)),b"\xef\xbb\xbfhello\r\n")
 
+    def test_cache_batch_deploy_scope_is_exact_single_file(self):
+        base,files,label,backup=D.component_scope("cache-batch")
+        self.assertEqual(base,"55f7135150560e318a343dd2f5ac4bf1abbeb9ba")
+        self.assertEqual(files,("update_market.py",))
+        self.assertEqual(label,"DAILY_CACHE_BATCH")
+        self.assertEqual(backup,"daily-cache-batch-deploy")
+        self.assertEqual(D.component_scope("timing")[1],D.FILES)
+        with self.assertRaises(ValueError):D.component_scope("all")
 if __name__=="__main__":unittest.main()

@@ -88,6 +88,9 @@ def exact_replay(policy,old,saved,fresh,raw_counter,asof):
     cur=raw_counter(fresh)
     require(all(n==1 for n in cur.values()) and not (approved-cur)
         and not ((saved-cur)-allowed),"CAPITAL_EXTENSION_UNAPPROVED_LOSS")
+    # The original approved observation's active pointer is immutable for
+    # this policy. No second version on its observation day.
+    require(asof!=ASOF or cur==approved,"CAPITAL_EXTENSION_SAME_DAY_VERSION")
     known={key(json.loads(r)) for r in saved}
     seen=set();days=set()
     for row in fresh:

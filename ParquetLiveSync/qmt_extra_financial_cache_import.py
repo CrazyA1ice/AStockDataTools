@@ -177,8 +177,14 @@ def _plan_symbol(extra, code, asof, source, *,
                     verified["approved_historical_quarter_differences"],
                 "verified_persistent_policy": True,
                 "allowed_report_dates": verified["allowed_report_dates"]}
+        if (table == "Capital" and code == "002188.SZ"
+                and capital_approved_symbol == code and capital_extension_workspace is not None):
+            from capital_extension_daily_guard import validate_if_active
+            exception_proof = validate_if_active(
+                extra, capital_extension_workspace, code, asof, saved, fresh, _rows)
         if missing:
-            if table == "Capital" and capital_policy is not None:
+            if table == "Capital" and (capital_policy is not None or
+                    (exception_proof is not None and exception_proof.get("finite_extension_verified"))):
                 # validate_policy already checked every original raw row,
                 # date and business field; the other eight still use strict.
                 pass
@@ -187,19 +193,13 @@ def _plan_symbol(extra, code, asof, source, *,
                 # in 'saved'. We only accept when identical report keys and
                 # EVERY economic field match under this one-field projection.
                 # Other eight tables ALWAYS take the old strict path.
-                exception_proof = None
-                if code == "002188.SZ" and capital_extension_workspace is not None:
-                    from capital_extension_daily_guard import validate_if_active
-                    exception_proof = validate_if_active(
-                        extra, capital_extension_workspace, code, asof, saved, fresh, _rows)
-                if exception_proof is None:
-                    from qmt_capital_semantic_proof import prove_historical_union
-                    exception_proof = prove_historical_union(saved, fresh)
-                    if exception_proof["classification"] != "M_QUARTER_ONLY_CANDIDATE":
-                        raise ValueError("SOURCE_HISTORY_CONFLICT " + code +
-                                         " table=" + table +
-                                         " scoped_m_quarter_proof=" +
-                                         exception_proof["classification"])
+                from qmt_capital_semantic_proof import prove_historical_union
+                exception_proof = prove_historical_union(saved, fresh)
+                if exception_proof["classification"] != "M_QUARTER_ONLY_CANDIDATE":
+                    raise ValueError("SOURCE_HISTORY_CONFLICT " + code +
+                                     " table=" + table +
+                                     " scoped_m_quarter_proof=" +
+                                     exception_proof["classification"])
             else:
                 raise ValueError("SOURCE_HISTORY_CONFLICT " + code +
                                  " table=" + table + " removed_or_revised=" +

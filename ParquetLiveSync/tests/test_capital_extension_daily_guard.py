@@ -50,4 +50,21 @@ class GuardTests(unittest.TestCase):
             G.exact_replay({**p,"allowed_missing":[]},old,old|raw(fresh),fresh,raw,G.ASOF)
         with self.assertRaises(ValueError):
             G.exact_replay(p,old,raw(fresh),fresh,raw,G.ASOF)
+    def test_same_day_version_and_raw_superset_cannot_bypass_guard(self):
+        old,fresh,p=self.fixture();saved=old|raw(fresh)
+        with self.assertRaisesRegex(ValueError,"SAME_DAY_VERSION"):
+            G.exact_replay(p,old,saved,fresh+[row(109)],raw,G.ASOF)
+        with self.assertRaisesRegex(ValueError,"DUPLICATE_KEY"):
+            G.exact_replay(p,old,saved,fresh+[row(i) for i in range(3)],raw,"2026-12-16")
+        import qmt_extra_financial_cache_import as I
+        source={name:[] for name in I.E.FIN_TABLES}
+        source["Capital"]=[{"_index":"0",**row(0)}]
+        def prior(extra,code,table):
+            return ("2026-12-14",I._rows(source[table])) if table=="Capital" else (None,None)
+        with patch.object(I,"_prior_rows",side_effect=prior),patch.object(G,"validate_if_active",
+                side_effect=ValueError("SOURCE_HISTORY_CONFLICT test guard reached")) as validate:
+            with self.assertRaisesRegex(ValueError,"guard reached"):
+                I._plan_symbol(Path("."),G.CODE,G.ASOF,source,
+                    capital_approved_symbol=G.CODE,capital_extension_workspace=Path("."))
+            validate.assert_called_once()
 if __name__=="__main__":unittest.main()

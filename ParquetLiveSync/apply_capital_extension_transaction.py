@@ -72,7 +72,6 @@ def import_path(name,path):
 
 def module_bytes(module,checkout,stage):
     guard=module/FILES[0];imp=module/FILES[1]
-    old_checkout=stage.parent.parent/"capital-extension-stage-f614967"/"ParquetLiveSync"/FILES[1]
     # Read exact tracked predecessor directly; do not trust a mutable checkout.
     prior=subprocess.check_output(["git","-C",str(checkout.parent),"show",PRIOR+":ParquetLiveSync/"+FILES[1]])
     proposed={n:(checkout/n).read_bytes() for n in FILES}

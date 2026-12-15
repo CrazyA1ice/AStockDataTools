@@ -15,7 +15,7 @@ CAL={"providers":{"SH_OTHER":{"category":"SH_OTHER","offset_ms":0,
       "volume":{"factor":100.},"amount":{"factor":1.}}}}
 def frame(code):
     rows=stock_day(str(DAY),code)
-    return pd.DataFrame([{**{f:r[f] for f in U.FIELDS},"time":U.P.stamp_ms(r["datetime_cn"])} for r in rows])
+    return pd.DataFrame([{**{f:r[f] for f in U.FIELDS},"time":str(U.P.stamp_ms(r["datetime_cn"]))} for r in rows])
 
 def cfg(size):
     return {"native_cache_batch_size":size,"sample_stocks":0,"minute_cross_checks":{},"max_failure_fraction":.02}

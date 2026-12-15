@@ -88,6 +88,38 @@ class RevisionApplyTests(unittest.TestCase):
                 self.assertTrue(acquire_writer(stack,free))
                 raise ValueError("transaction body")
         self.assertEqual(released,[True])
+    def test_rebase_only_identical_pending_entries(self):
+        from apply_financial_targeted_revisions import rebase_selection,rebase_postimage,rebase_inventory_status
+        import json
+        codes=[f"{i:06d}.SZ" for i in range(48)]
+        entry=dict(reason="SOURCE_HISTORY_CONFLICT",asof="2026-12-15",detail="table=Capital",attempts=1)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            frozen=dict(format="qmt_financial_cache_import_v1",root=str(root),daily_cursor="old",
+                pending={c:dict(entry) for c in codes})
+            live=json.loads(json.dumps(frozen));live["daily_cursor"]="new"
+            live["pending"][codes[0]]["attempts"]=2
+            del live["pending"][codes[1]]
+            live["pending"]["999999.SZ"]=dict(entry)
+            eligible,skipped=rebase_selection(frozen,live,codes)
+            self.assertEqual(len(eligible),46)
+            self.assertEqual(skipped,{codes[0]:"PENDING_ENTRY_CHANGED",codes[1]:"NO_LONGER_PENDING"})
+            self.assertEqual(rebase_inventory_status({"x":"a"},{"x":"b"}),"HISTORY_CHANGED_REBASE_REQUIRED")
+            eligible.remove(codes[2])
+            post=json.loads(rebase_postimage(json.dumps(live).encode(),root,frozen,eligible))
+            self.assertEqual(post["daily_cursor"],"new")
+            self.assertEqual(set(post["pending"]),{codes[0],codes[2],"999999.SZ"})
+            self.assertEqual(post["pending"][codes[0]]["attempts"],2)
+            with self.assertRaises(ValueError):
+                rebase_postimage(json.dumps(live).encode(),root,frozen,{codes[0]})
+    def test_rebase_date_window_preserves_priority(self):
+        from datetime import datetime,timezone,timedelta
+        from apply_financial_targeted_revisions import window_status
+        zone=timezone(timedelta(hours=8))
+        self.assertEqual(window_status(datetime(2026,12,16,10,0,tzinfo=zone),True,True),"READY")
+        self.assertEqual(window_status(datetime(2026,12,16,20,5,tzinfo=zone),True,True),"DAILY_UPDATE_PRIORITY_WINDOW")
+        self.assertEqual(window_status(datetime(2026,12,16,19,10,tzinfo=zone),True,True),"APPLY_START_BUFFER")
+        self.assertEqual(window_status(datetime(2026,12,14,10,0,tzinfo=zone),True,True),"OBSERVATION_DATE_CHANGED")
     def test_driver_import_isolated(self):
         r=subprocess.run([sys.executable,"-B","-c","import sys;import apply_financial_targeted_revisions;assert 'qmt_extra_data' not in sys.modules;assert 'qmt_extra_financial_cache_import' not in sys.modules"],cwd=str(Path(__file__).resolve().parents[1]),capture_output=True,text=True)
         self.assertEqual(r.returncode,0,r.stderr)

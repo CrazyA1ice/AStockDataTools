@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 import itertools
 import json
 import math
+import time
 from pathlib import Path
 
 import pyarrow as pa
@@ -56,6 +57,9 @@ def config_file(path=CONFIG_PATH):
         if "tencent" not in providers:
             bundled = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             providers["tencent"] = bundled["minute_cross_checks"]["tencent"]
+    # Installed only after the 60/60 native-cache parity pilot. An explicit
+    # local value of 1 restores the original stock-by-stock read route.
+    raw["native_cache_batch_size"]=cache_batch_size(raw,default=20)
     return raw
 
 
@@ -409,6 +413,52 @@ def _native_cache_day(xtdata, code, day):
     return rows
 
 
+def cache_batch_size(config,*,default=1):
+    size=config.get("native_cache_batch_size",default)
+    if type(size) is not int or size not in (1,20):
+        raise ValueError("MARKET_NATIVE_CACHE_BATCH_SIZE_MUST_BE_1_OR_20")
+    return size
+
+
+def sh_sz_cached_days(xtdata,symbols,day,stats,*,batch_size=20):
+    """Yield in exact original symbol order; hold at most one batch in memory.
+
+    Every returned raw stock-day passes the existing normalization and full
+    native-grid check. Missing/bad responses fall back to the original
+    fetch_one route, never to fabricated bars or a new bulk-download policy.
+    """
+    from qmt_backtest_bulk_private import read_qmt
+    from qmt_1m_probe import normalize_frame
+    if batch_size!=20 or symbols!=sorted(set(symbols)) or any(
+            len(s)!=8 or s[:2] not in ("SH","SZ") or not s[2:].isdigit() for s in symbols):
+        raise ValueError("MARKET_NATIVE_CACHE_BATCH_SCOPE")
+    recoverable=(ValueError,RuntimeError,TypeError,KeyError,OSError)
+    for i in range(0,len(symbols),batch_size):
+        group=symbols[i:i+batch_size]
+        codes=[normalize_code(s) for s in group]
+        start=time.perf_counter();stats["requests"]+=1
+        try:
+            frames=read_qmt(xtdata,codes,"1m",day,day)
+            if type(frames) is not dict or not set(frames)<=set(codes):
+                raise ValueError("MARKET_NATIVE_CACHE_BATCH_RESPONSE_SCOPE")
+        except recoverable:
+            frames={};stats["failed_requests"]+=1
+        finally:
+            stats["read_seconds"]+=time.perf_counter()-start
+        for symbol,code in zip(group,codes):
+            start=time.perf_counter()
+            try:
+                raw=normalize_frame(frames.get(code),code,day,day)
+                P.validate_full_days(raw,[day],code)
+                if len(raw)!=241:raise ValueError("MARKET_NATIVE_CACHE_BATCH_GRID")
+            except recoverable:
+                raw=None
+            finally:
+                stats["normalize_seconds"]+=time.perf_counter()-start
+            stats["hits" if raw is not None else "fallbacks"]+=1
+            yield symbol,raw
+
+
 def _bj_daily_candidates(xtdata, day, reference, calibration, bj_gate,
                          max_failure_fraction, advisories, progress):
     """Use the already proven BJ bulk SDK route for missing native stockdays.
@@ -552,6 +602,7 @@ def stage_day(root, day, reference, calib, sources_config, *,
     if scratch.exists() or scratch.is_symlink():
         raise ValueError("Interrupted daily stage; inspect temporary source first")
     codes = sorted(reference)
+    batch_size=cache_batch_size(sources_config)
     bj_gate=None
     if any(symbol.startswith("BJ") for symbol in codes):
         import paid241_bj_calibration as BJ
@@ -582,19 +633,27 @@ def stage_day(root, day, reference, calib, sources_config, *,
     # Existing cross-source minute adapters have SH/SZ-only coverage.
     # BJ is independently checked against TDX DAY and its sealed unit anchor.
     sample_codes=[c for c in codes if not c.startswith("BJ")]
+    cache_stats=dict(batch_size=batch_size,expected=len(sample_codes),requests=0,
+        failed_requests=0,hits=0,fallbacks=0,read_seconds=0.,normalize_seconds=0.)
+    cached=iter(sh_sz_cached_days(xtdata,sample_codes,day,cache_stats)) if batch_size==20 else None
     sample = set(random.Random(day.isoformat()).sample(
         sample_codes, min(target_count, len(sample_codes)))) if sample_codes else set()
     try:
         with pq.ParquetWriter(scratch, P.PRIVATE_SCHEMA, compression="zstd") as writer:
             for i, symbol in enumerate(codes, 1):
                 code = symbol[2:]+".BJ" if symbol.startswith("BJ") else normalize_code(symbol)
+                raw=None
+                if cached is not None and not symbol.startswith("BJ"):
+                    key,raw=next(cached)
+                    if key!=symbol:raise ValueError("MARKET_NATIVE_CACHE_BATCH_ORDER")
                 try:
                     if symbol.startswith("BJ"):
                         if symbol not in bj_ready:
                             continue
                         ready=bj_ready.pop(symbol)
                     else:
-                        raw = fetch_one(xtdata, code, day)
+                        if raw is None:
+                            raw = fetch_one(xtdata, code, day)
                         ready = normal_qmt_day(raw, code, day, reference[symbol], calib,
                                    bj_gate=bj_gate,allow_zero_turnover_quote_only=True,
                                    day_advisory=day_advisories)
@@ -616,6 +675,11 @@ def stage_day(root, day, reference, calib, sources_config, *,
                     progress("MARKET_DAILY_QMT_PROGRESS=" + str(day) + " " +
                              str(i) + "/" + str(len(codes)) +
                              " valid=" + str(valid))
+        if cached is not None:
+            if next(cached,None) is not None or cache_stats["hits"]+cache_stats["fallbacks"]!=len(sample_codes):
+                raise ValueError("MARKET_NATIVE_CACHE_BATCH_PARTITION")
+            for k in ("read_seconds","normalize_seconds"):cache_stats[k]=round(cache_stats[k],6)
+            progress("MARKET_DAILY_NATIVE_CACHE_BATCH="+json.dumps(cache_stats,sort_keys=True))
         if bad:
             progress("MARKET_DAILY_REJECTIONS="+json.dumps({"day":str(day),
                 "markets":dict(Counter(s[:2] for s in bad)),
@@ -668,6 +732,7 @@ def stage_day(root, day, reference, calib, sources_config, *,
                "stock_days_accepted": valid, "expected_stock_days": len(codes),
                "exact_symbol_partition":partition,
                "quarantined": bad, "source_family": "QMT_AND_TDX_OFFICIAL_DAY",
+               "native_cache_batch":cache_stats if batch_size==20 else {"batch_size":1},
                "quote_only_bucket_advisories": {
                    "stock_days": quote_advisory_stock_days,
                    "bucket_counts": dict(sorted(quote_advisory_buckets.items())),

@@ -182,6 +182,13 @@ def _plan_symbol(extra, code, asof, source, *,
             from capital_extension_daily_guard import validate_if_active
             exception_proof = validate_if_active(
                 extra, capital_extension_workspace, code, asof, saved, fresh, _rows)
+        if (table == "Capital" and code != "002188.SZ"
+                and capital_approved_symbol == code and capital_extension_workspace is not None):
+            from capital_extension_batch_guard import validate_if_active
+            extension_proof = validate_if_active(
+                extra, capital_extension_workspace, code, asof, saved, fresh, _rows)
+            if extension_proof is not None:
+                exception_proof = extension_proof
         if missing:
             if table == "Capital" and (capital_policy is not None or
                     (exception_proof is not None and exception_proof.get("finite_extension_verified"))):

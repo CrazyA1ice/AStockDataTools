@@ -112,6 +112,53 @@ def probe_one(U,M,H,xtdata,code,day,ref,calibration):
         and {M.key(r) for r in rows}=={(str(day),symbol)},"HANDOFF_OPEN_GRID_KEY")
     return status,table
 
+def validate_open_intent(intent,key):
+    doc=P.load(intent)
+    P.require(doc.get("key")==list(key)
+        and doc.get("minute_report_sha256")==REPORT_SHA
+        and doc.get("cache_read_budget")==1
+        and doc.get("qmt_download_calls")==0
+        and isinstance(doc.get("calibration_sha256"),str)
+        and len(doc["calibration_sha256"])==64
+        and all(x in "0123456789abcdef" for x in doc["calibration_sha256"]),
+        "HANDOFF_OPEN_INTENT_BINDING")
+    return doc
+
+def interrupted_receipt(folder,key):
+    """Close an interrupted attempt conservatively, without touching QMT.
+
+    A candidate without its completed receipt has no sealed provenance.
+    Preserve its bytes/hash as evidence only, never designate it as eligible.
+    An intent proves the budget was reserved, not that a read actually ran.
+    """
+    intent=folder/"intent.json"
+    doc=validate_open_intent(intent,key)
+    intent_sha=C.digest(intent)
+    candidate=folder/"1min-candidate.parquet"
+    P.require(not candidate.is_symlink() and
+        (not candidate.exists() or candidate.is_file()),"HANDOFF_OPEN_INTERRUPTED_ARTIFACT")
+    observed=C.digest(candidate)
+    P.require(C.digest(intent)==intent_sha,"HANDOFF_OPEN_INTENT_CHANGED")
+    return dict(format=OPEN_FORMAT,key=list(key),
+        status="INTERRUPTED_ATTEMPT_UNVERIFIED",
+        reason="PERSISTED_INTENT_WITHOUT_COMPLETION_RECEIPT",
+        candidate_sha256=None,unsealed_candidate_sha256=observed,
+        intent_sha256=intent_sha,minute_report_sha256=REPORT_SHA,
+        calibration_sha256=doc["calibration_sha256"],cache_reads=None,
+        recovery_cache_reads=0,append_authorized=False,
+        formal_market_files_written=False,qmt_download_calls=0)
+
+def validate_open_receipt(folder,key,rec):
+    P.require(rec.get("format")==OPEN_FORMAT and rec.get("key")==list(key)
+        and rec.get("minute_report_sha256")==REPORT_SHA
+        and rec.get("qmt_download_calls")==0 and rec.get("append_authorized") is False
+        and rec.get("formal_market_files_written") is False,"HANDOFF_OPEN_RECEIPT")
+    if rec.get("candidate_sha256"):
+        P.require(C.digest(folder/"1min-candidate.parquet")==rec["candidate_sha256"],
+            "HANDOFF_OPEN_CANDIDATE_CHANGED")
+    if rec.get("status")=="INTERRUPTED_ATTEMPT_UNVERIFIED":
+        P.require(rec==interrupted_receipt(folder,key),"HANDOFF_OPEN_INTERRUPTED_EVIDENCE_CHANGED")
+
 def run(root,module,probe_opening=False):
     if daily_priority_window():
         print("MINUTE_HANDOFF_DEFERRED=DAILY_UPDATE_PRIORITY_WINDOW",flush=True);return 75
@@ -181,17 +228,18 @@ def run(root,module,probe_opening=False):
         folder=work/"final-opening-cache-review-20261215";receipt=folder/"receipt.json"
         intent=folder/"intent.json"
         P.require(not folder.is_symlink(),"HANDOFF_OPEN_FOLDER_LINK")
+        P.require(not receipt.is_symlink() and not intent.is_symlink(),"HANDOFF_OPEN_RECEIPT_LINK")
         if receipt.exists():
             rec=P.load(receipt)
-            P.require(rec.get("format")==OPEN_FORMAT and rec.get("key")==list(key)
-                and rec.get("minute_report_sha256")==REPORT_SHA
-                and rec.get("qmt_download_calls")==0 and rec.get("append_authorized") is False,
-                "HANDOFF_OPEN_RECEIPT")
-            if rec.get("candidate_sha256"):
-                P.require(C.digest(folder/"1min-candidate.parquet")==rec["candidate_sha256"],
-                    "HANDOFF_OPEN_CANDIDATE_CHANGED")
+            validate_open_receipt(folder,key,rec)
             print("FINAL_OPENING_REVIEW="+json.dumps(rec,sort_keys=True),flush=True);return 0
-        P.require(not intent.exists(),"HANDOFF_OPEN_PREVIOUS_ATTEMPT_UNRESOLVED")
+        if intent.exists():
+            rec=interrupted_receipt(folder,key)
+            verify()
+            P.require(rec==interrupted_receipt(folder,key),"HANDOFF_OPEN_RECOVERY_EVIDENCE_CHANGED")
+            S._save(receipt,rec)
+            print("FINAL_OPENING_REVIEW="+json.dumps(rec,sort_keys=True),flush=True)
+            return 0
         P.require(not any(M.minute_groups(M.month_path(base,"1min",month),{key}).values()),
             "HANDOFF_OPEN_KEY_ALREADY_PRESENT")
         refs,actual=M.day_rows(base,month)
@@ -221,6 +269,15 @@ def run(root,module,probe_opening=False):
             status="STILL_UNRESOLVED"
             reason=str(exc) if str(exc).startswith(("HANDOFF_","Independent official DAY ","QMT materialized ","QMT zero-turnover ","OPEN_RECHECK_")) else type(exc).__name__
             reason=reason[:160]
+        except Exception as exc:
+            # Runtime/SDK/IO failures are not evidence of a missing or bad bar.
+            # Preserve intent and any unsealed file, with no retry or admission.
+            rec=interrupted_receipt(folder,key)
+            verify()
+            P.require(rec==interrupted_receipt(folder,key),"HANDOFF_OPEN_RECOVERY_EVIDENCE_CHANGED")
+            S._save(receipt,rec)
+            print("FINAL_OPENING_REVIEW="+json.dumps(rec,sort_keys=True),flush=True)
+            return 0
         P.require(U.P.sha_bytes(U.P.canonical(S._json(calibration_path)))==calsha,
                   "HANDOFF_OPEN_CALIBRATION_CHANGED")
         verify()

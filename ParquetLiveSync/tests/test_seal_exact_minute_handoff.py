@@ -1,5 +1,7 @@
 """Pure exact handoff and single-key gate tests."""
 import sys
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,4 +61,47 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(H.probe_one(*args)[0],"NARROW_OPEN_PRIVATE_CANDIDATE")
             narrow.assert_called_once()
         self.assertEqual(U._native_cache_day.call_count,3)
+    def test_interrupted_intent_without_candidate_is_not_read_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp);key=("2026-10-14","BJ920001")
+            intent=folder/"intent.json"
+            intent.write_text(json.dumps(dict(key=list(key),minute_report_sha256=H.REPORT_SHA,
+                calibration_sha256="a"*64,cache_read_budget=1,qmt_download_calls=0)),encoding="utf-8")
+            before=intent.read_bytes()
+            rec=H.interrupted_receipt(folder,key)
+            self.assertEqual(rec["status"],"INTERRUPTED_ATTEMPT_UNVERIFIED")
+            self.assertIsNone(rec["cache_reads"])
+            self.assertEqual(rec["recovery_cache_reads"],0)
+            self.assertIsNone(rec["candidate_sha256"])
+            self.assertIsNone(rec["unsealed_candidate_sha256"])
+            self.assertFalse(rec["append_authorized"])
+            self.assertEqual(intent.read_bytes(),before)
+            H.validate_open_receipt(folder,key,rec)
+            self.assertEqual(list(folder.iterdir()),[intent])
+    def test_interrupted_candidate_remains_unsealed_and_tamper_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp);key=("2026-10-14","BJ920001")
+            intent=folder/"intent.json"
+            intent.write_text(json.dumps(dict(key=list(key),minute_report_sha256=H.REPORT_SHA,
+                calibration_sha256="b"*64,cache_read_budget=1,qmt_download_calls=0)),encoding="utf-8")
+            candidate=folder/"1min-candidate.parquet";candidate.write_bytes(b"unsealed")
+            rec=H.interrupted_receipt(folder,key)
+            self.assertEqual(rec["unsealed_candidate_sha256"],H.C.digest(candidate))
+            self.assertIsNone(rec["candidate_sha256"])
+            H.validate_open_receipt(folder,key,rec)
+            self.assertEqual(candidate.read_bytes(),b"unsealed")
+            candidate.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError,"INTERRUPTED_EVIDENCE_CHANGED"):
+                H.validate_open_receipt(folder,key,rec)
+    def test_interrupted_intent_binding_rejects_wrong_key_or_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp);key=("2026-10-14","BJ920001")
+            intent=folder/"intent.json"
+            doc=dict(key=list(key),minute_report_sha256=H.REPORT_SHA,
+                calibration_sha256="c"*64,cache_read_budget=1,qmt_download_calls=0)
+            for field,value in (("key",["2026-10-14","BJ999999"]),("cache_read_budget",2),
+                                ("minute_report_sha256","wrong"),("qmt_download_calls",1)):
+                intent.write_text(json.dumps({**doc,field:value}),encoding="utf-8")
+                with self.assertRaisesRegex(ValueError,"INTENT_BINDING"):
+                    H.interrupted_receipt(folder,key)
 if __name__=="__main__":unittest.main()

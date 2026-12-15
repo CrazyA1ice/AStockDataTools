@@ -276,7 +276,7 @@ def run(root,module):
             require(F.sha(ledger)==initial_sha,"REVISION_LEDGER_DRIFT")
         result=dict(symbol=code,kind=kind,**report)
         if private:
-            result.update(private);snapshots.update(private["snapshots"])
+            result.update(private);snapshots.update(private["snapshots"].keys())
             rows+=sum(t["rows"] for t in private["snapshots"].values())
         results[code]=result;kinds[kind]+=1;statuses[report["status"]]+=1
         print("FINANCIAL_REVISION_STOCK="+json.dumps(result,sort_keys=True),flush=True)

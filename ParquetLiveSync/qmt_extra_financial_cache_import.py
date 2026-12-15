@@ -136,8 +136,9 @@ def _prior_rows(extra, code, table):
 
 
 def _plan_symbol(extra, code, asof, source, *,
-                 capital_approved_symbol=None, capital_policy=None):
-    """Nine-table all-history planning; BOTH experimental gates default OFF.
+                 capital_approved_symbol=None, capital_policy=None,
+                 capital_extension_workspace=None):
+    """Nine-table all-history planning; scoped extension defaults OFF.
 
     Neither the symbol rehearsal gate nor a policy object is accepted by
     run()/CLI/scheduled tasks. This is NOT policy activation/authorization.
@@ -186,13 +187,19 @@ def _plan_symbol(extra, code, asof, source, *,
                 # in 'saved'. We only accept when identical report keys and
                 # EVERY economic field match under this one-field projection.
                 # Other eight tables ALWAYS take the old strict path.
-                from qmt_capital_semantic_proof import prove_historical_union
-                exception_proof = prove_historical_union(saved, fresh)
-                if exception_proof["classification"] != "M_QUARTER_ONLY_CANDIDATE":
-                    raise ValueError("SOURCE_HISTORY_CONFLICT " + code +
-                                     " table=" + table +
-                                     " scoped_m_quarter_proof=" +
-                                     exception_proof["classification"])
+                exception_proof = None
+                if code == "002188.SZ" and capital_extension_workspace is not None:
+                    from capital_extension_daily_guard import validate_if_active
+                    exception_proof = validate_if_active(
+                        extra, capital_extension_workspace, code, asof, saved, fresh, _rows)
+                if exception_proof is None:
+                    from qmt_capital_semantic_proof import prove_historical_union
+                    exception_proof = prove_historical_union(saved, fresh)
+                    if exception_proof["classification"] != "M_QUARTER_ONLY_CANDIDATE":
+                        raise ValueError("SOURCE_HISTORY_CONFLICT " + code +
+                                         " table=" + table +
+                                         " scoped_m_quarter_proof=" +
+                                         exception_proof["classification"])
             else:
                 raise ValueError("SOURCE_HISTORY_CONFLICT " + code +
                                  " table=" + table + " removed_or_revised=" +
@@ -217,6 +224,8 @@ def _plan_symbol(extra, code, asof, source, *,
                 "other_tables_not_waived": True,
                 "persistent_policy_checked": bool(
                     exception_proof.get("verified_persistent_policy"))}
+            if exception_proof.get("finite_extension_verified"):
+                result[table]["scoped_m_quarter_semantic_exception"]["finite_extension_verified"] = True
             if exception_proof.get("verified_persistent_policy"):
                 # Surface the exact-date scope proved by the read-only
                 # policy reader; never imply this is apply authorization.
@@ -233,7 +242,8 @@ def _commit_symbol(extra, workspace, code, asof, source, *,
     report, staged = _plan_symbol(
         extra, code, asof, source,
         capital_approved_symbol=capital_approved_symbol,
-        capital_policy=capital_policy)
+        capital_policy=capital_policy,
+        capital_extension_workspace=workspace if capital_approved_symbol==code else None)
     for table, records in staged.items():
         group = "financial/" + table + "/" + code
         # Same-day old version always pinned before a second immutable file.

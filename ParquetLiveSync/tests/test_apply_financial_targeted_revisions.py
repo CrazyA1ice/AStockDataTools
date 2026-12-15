@@ -47,6 +47,19 @@ class RevisionApplyTests(unittest.TestCase):
             m=G.activation_path(p,code);m.parent.mkdir(parents=True);m.write_text("{}")
             with self.assertRaisesRegex(ValueError,"SOURCE_HISTORY_CONFLICT"):
                 G.validate_if_active(p,p,code,"Top10Holder",G.ASOF,Counter(),[],I._rows)
+    def test_window_status_distinguishes_deferral_from_failure(self):
+        from datetime import datetime,timezone,timedelta
+        from apply_financial_targeted_revisions import window_status
+        zone=timezone(timedelta(hours=8))
+        def at(day,h,m):return datetime(2026,12,day,h,m,tzinfo=zone)
+        self.assertEqual(window_status(at(15,19,9),True),"READY")
+        self.assertEqual(window_status(at(15,19,10),True),"APPLY_START_BUFFER")
+        self.assertEqual(window_status(at(15,19,10)),"READY")
+        self.assertEqual(window_status(at(15,20,5)),"DAILY_UPDATE_PRIORITY_WINDOW")
+        self.assertEqual(window_status(at(15,21,30),True),"READY")
+        self.assertEqual(window_status(at(15,23,45),True),"APPLY_START_BUFFER")
+        self.assertEqual(window_status(at(16,10,0),True),"OBSERVATION_DATE_CHANGED")
+        self.assertEqual(window_status(at(16,10,0)),"READY")
     def test_driver_import_isolated(self):
         r=subprocess.run([sys.executable,"-B","-c","import sys;import apply_financial_targeted_revisions;assert 'qmt_extra_data' not in sys.modules;assert 'qmt_extra_financial_cache_import' not in sys.modules"],cwd=str(Path(__file__).resolve().parents[1]),capture_output=True,text=True)
         self.assertEqual(r.returncode,0,r.stderr)

@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse,json,sys,subprocess
 from pathlib import Path
 from collections import Counter
-from datetime import datetime,timedelta
+from datetime import datetime,timedelta,timezone
 import apply_capital_extension_transaction as A
 import apply_capital_extension_batch as P
 import apply_capital_mixed_tables as V
@@ -24,6 +24,64 @@ LEDGER_SHA="fd3138d980f420977637d9c412416527c38cbe1c85766dbce19d40d85261a6d8"
 IMPORTER="qmt_extra_financial_cache_import.py"
 GUARD="financial_targeted_revision_guard.py"
 require=F.require
+
+CHINA=timezone(timedelta(hours=8))
+STAGE="financial-targeted-revision-preview-20261215"
+
+def window_status(now,apply=False):
+    now=now.astimezone(CHINA)
+    if daily_priority_window(now):return "DAILY_UPDATE_PRIORITY_WINDOW"
+    if apply and now.date().isoformat()!=T.ASOF:return "OBSERVATION_DATE_CHANGED"
+    if apply and ((now+timedelta(minutes=15)).date()!=now.date()
+            or daily_priority_window(now+timedelta(minutes=15))):
+        return "APPLY_START_BUFFER"
+    return "READY"
+
+def status(module):
+    # Lightweight status: never acquire writer lock, import production
+    # modules, read historical Parquet, or contact QMT.
+    workspace=module.resolve()/"work"/"qmt_extra"
+    out=workspace/STAGE;ledger=workspace/"financial-cache-progress.json"
+    paths=(ledger,out/("summary-"+LEDGER_SHA+".json"))
+    for path in (*paths,out/"apply-intent.json",out/"apply-receipt.json"):
+        require(not any(x.is_symlink() for x in (path,*path.parents)),"REVISION_STATUS_LINK")
+    body=ledger.read_bytes()
+    state=json.loads(body.decode("utf-8-sig"))
+    breakdown,_=F.D.summarize(state)
+    sha=A.sha_bytes(body)
+    manifest_ok=paths[1].is_file() and F.sha(paths[1])==SUMMARY_SHA
+    now=datetime.now(CHINA)
+    intent=(out/"apply-intent.json").exists()
+    receipt=(out/"apply-receipt.json").exists()
+    if receipt:
+        disposition="COMMIT_RECEIPT_PRESENT_VERIFY"
+    elif intent:
+        disposition="INTERRUPTED_APPLY_CHECK_REQUIRED"
+    elif sha!=LEDGER_SHA:
+        disposition="LEDGER_REBASE_REQUIRED"
+    elif not manifest_ok:
+        disposition="PRIVATE_MANIFEST_CHECK_REQUIRED"
+    else:
+        disposition=window_status(now,True)
+    result=dict(status=disposition,china_now=now.isoformat(),
+        observation_asof=T.ASOF,priority_window=daily_priority_window(now),
+        preflight_window=window_status(now),apply_window=window_status(now,True),
+        ledger_sha256=sha,expected_ledger_sha256=LEDGER_SHA,
+        ledger_matches=sha==LEDGER_SHA,pending_total=breakdown["pending_total"],
+        summary_matches=manifest_ok,apply_intent_present=intent,apply_receipt_present=receipt,
+        formal_files_written_by_status=False,qmt_cache_reads=0,qmt_download_calls=0)
+    print("FINANCIAL_REVISION_STATUS="+json.dumps(result,sort_keys=True),flush=True)
+    return 0
+
+def defer(module,phase,apply):
+    now=datetime.now(CHINA)
+    reason=window_status(now,apply)
+    print("FINANCIAL_REVISION_DEFERRED="+json.dumps(dict(
+        status=reason,phase=phase,china_now=now.isoformat(),
+        observation_asof=T.ASOF,formal_files_written_this_invocation=False,
+        qmt_cache_reads=0,qmt_download_calls=0),sort_keys=True),flush=True)
+    status(module)
+    return 75
 
 def postimage(before,extra,codes):
     require(A.sha_bytes(before)==LEDGER_SHA,"REVISION_APPLY_LEDGER_PIN")
@@ -56,7 +114,8 @@ def code_preflight(module,checkout,backup):
 
 def run(root,module,apply,summary_sha):
     require(summary_sha==SUMMARY_SHA,"REVISION_APPLY_OWNER_PIN")
-    if daily_priority_window():return 75
+    if window_status(datetime.now(CHINA),apply)!="READY":
+        return defer(module,"BEFORE_PREFLIGHT",apply)
     module=module.resolve();checkout=Path(__file__).resolve().parent
     sys.path.insert(0,str(module))
     import qmt_extra_data as E
@@ -79,7 +138,8 @@ def run(root,module,apply,summary_sha):
         old_imp,new_imp,guard_bytes=code_preflight(module,checkout,deploy)
         plans={};kinds=Counter();snapshots=Counter();rows=history=keys=pairs=variants=0
         for code,kind,original,fresh,rec_sha,source_sha in T.jobs(E,workspace):
-            if daily_priority_window():return 75
+            if window_status(datetime.now(CHINA),apply)!="READY":
+                return defer(module,"PREFLIGHT_IN_PROGRESS",apply)
             require(code not in plans,"REVISION_APPLY_DUPLICATE")
             d=G.receipt(workspace,manifest,code)
             require(d["kind"]==kind and d["original_receipt_sha256"]==rec_sha
@@ -182,9 +242,8 @@ def run(root,module,apply,summary_sha):
                 formal_files_written=False),sort_keys=True),flush=True);return 0
         A.check_tasks(module)
         now=datetime.now(E.L.UTC8)
-        require(now.date().isoformat()==T.ASOF and (now+timedelta(minutes=15)).date()==now.date()
-            and not daily_priority_window(now) and not daily_priority_window(now+timedelta(minutes=15)),
-            "REVISION_APPLY_DATE_OR_WINDOW")
+        if window_status(now,True)!="READY":
+            return defer(module,"BEFORE_FIRST_WRITE",True)
         for path,body in ((backup,before),(after,post),(deploy,old_imp),(intent,P.encode(scope))):
             A.atomic_new(path,body)
         A.atomic_new(module/GUARD,guard_bytes);A.replace_exact(module/IMPORTER,old_imp,new_imp)
@@ -206,7 +265,13 @@ def run(root,module,apply,summary_sha):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--root",type=Path,required=True);p.add_argument("--module",type=Path,required=True)
-    p.add_argument("--summary-sha256",required=True);p.add_argument("--apply",action="store_true")
-    a=p.parse_args();return run(a.root,a.module,a.apply,a.summary_sha256)
+    p.add_argument("--root",type=Path);p.add_argument("--module",type=Path,required=True)
+    p.add_argument("--summary-sha256");p.add_argument("--apply",action="store_true")
+    p.add_argument("--status",action="store_true")
+    a=p.parse_args()
+    if a.status:
+        require(not a.apply,"REVISION_STATUS_READ_ONLY")
+        return status(a.module)
+    require(a.root is not None and a.summary_sha256 is not None,"REVISION_APPLY_ARGS")
+    return run(a.root,a.module,a.apply,a.summary_sha256)
 if __name__=="__main__":sys.exit(main())

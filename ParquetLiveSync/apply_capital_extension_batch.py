@@ -11,7 +11,6 @@ from datetime import datetime
 from pathlib import Path
 
 import apply_capital_extension_transaction as A
-import capital_extension_batch_guard as G
 import financial_conflict_evidence_pilot as F
 import financial_conflict_offline_preview as O
 import stage_capital_extension_transaction as S
@@ -23,12 +22,13 @@ POST_SEMANTIC_SHA="2b5d663f92b0cbdb34a98d75f56d774fe47db3d16654c458a36d0cee9baee
 PRIOR="2440e6fbf1156a836197694df0abd2cf0b9bd030"
 IMPORTER="qmt_extra_financial_cache_import.py"
 GUARD="capital_extension_batch_guard.py"
-require=G.require
+require=F.require
 
 def encode(doc):
     return json.dumps(doc,sort_keys=True,ensure_ascii=True,separators=(",",":")).encode("utf-8")
 
 def journal_scope(d):
+    import capital_extension_batch_guard as G
     require(d.get("format")=="capital_extension_batch_stage_v1"
         and d.get("status")=="PREPARED_PRIVATE_NOT_APPLIED"
         and d.get("ledger_sha256")==G.LEDGER_SHA
@@ -44,6 +44,7 @@ def journal_scope(d):
         "BATCH_APPLY_JOURNAL_TOTALS")
 
 def ledger_post(before,extra):
+    import capital_extension_batch_guard as G
     require(A.sha_bytes(before)==G.LEDGER_SHA,"BATCH_APPLY_LEDGER_PREIMAGE")
     state=json.loads(before.decode("utf-8-sig"))
     require(state["root"]==str(extra.resolve()) and len(state["pending"])==406,
@@ -98,6 +99,9 @@ def run(root,module,apply,journal_sha):
     sys.path.insert(0,str(module))
     import qmt_extra_data as E
     import qmt_extra_financial_cache_import as I
+    # Load detached guard only AFTER canonical production E/I imports.
+    G=A.import_path("capital_extension_batch_guard",checkout/GUARD)
+    sys.modules["capital_extension_batch_guard"]=G
     workspace=module/"work"/"qmt_extra";extra=E._storage(root)
     require(Path(E.__file__).resolve()==module/"qmt_extra_data.py"
         and Path(I.__file__).resolve()==module/IMPORTER

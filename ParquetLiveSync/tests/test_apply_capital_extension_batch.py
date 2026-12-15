@@ -39,4 +39,12 @@ class BatchApplyTests(unittest.TestCase):
             first.assert_called_once();batch.assert_not_called()
             I._plan_symbol(Path("."),"002278.SZ",G.ASOF,source,capital_extension_workspace=Path("."))
             batch.assert_not_called()
+    def test_driver_import_does_not_preload_finance_modules(self):
+        import subprocess
+        result=subprocess.run([sys.executable,"-B","-c",
+            "import sys; import apply_capital_extension_batch; "
+            "assert 'qmt_extra_data' not in sys.modules; "
+            "assert 'qmt_extra_financial_cache_import' not in sys.modules"],
+            cwd=str(Path(__file__).resolve().parents[1]),capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
 if __name__=="__main__":unittest.main()

@@ -196,6 +196,13 @@ def _plan_symbol(extra, code, asof, source, *,
                 extra, capital_extension_workspace, code, asof, saved, fresh, _rows)
             if extension_proof is not None:
                 exception_proof = extension_proof
+        if (table == "Capital" and exception_proof is None
+                and capital_approved_symbol == code and capital_extension_workspace is not None):
+            from capital_remaining_manifest_guard import validate_if_active
+            extension_proof = validate_if_active(
+                extra, capital_extension_workspace, code, asof, saved, fresh, _rows)
+            if extension_proof is not None:
+                exception_proof = extension_proof
         if missing:
             if table == "Capital" and (capital_policy is not None or
                     (exception_proof is not None and exception_proof.get("finite_extension_verified"))):

@@ -12,6 +12,7 @@ from datetime import date,datetime,timedelta
 from pathlib import Path
 
 import audit_etf_index_inventory as A
+import asset_cache_private_stage as ST
 
 TARGET=date(2026,12,15)
 FORMAT="asset_backfill_plan_20261215_v1"
@@ -118,7 +119,7 @@ def load_plan(extra,out,digest):
             and d["samples"][k]==sample(k,codes),"SAMPLE_SCOPE")
     return d
 
-def summarize_frames(frames,codes,period,start,end,normalize):
+def summarize_frames(frames,codes,period,start,end,normalize,*,retained=None):
     require(type(frames) is dict and set(frames)<=set(codes),"RESPONSE_SCOPE")
     result={}
     for code in codes:
@@ -133,6 +134,8 @@ def summarize_frames(frames,codes,period,start,end,normalize):
                 result[code]["observed_rows_per_day"]=dict(Counter(str(n) for n in days.values()))
         except (ValueError,TypeError,KeyError,RuntimeError,OverflowError) as exc:
             result[code]=dict(status="NATIVE_VALIDATION_FAILED",error_type=type(exc).__name__)
+            continue
+        if retained is not None:retained[code]=rows
     return result
 
 def windows(period):
@@ -148,7 +151,10 @@ def worker(root,module,digest):
     import qmt_extra_data as E
     from xtquant import xtdata
     require(Path(E.__file__).resolve()==module.resolve()/"qmt_extra_data.py","NORMALIZER_SCOPE")
-    findings={};live={};calls=0
+    findings={};live={};calls=0;staged={}
+    stage=ST.stage_folder(out,digest)
+    require(not stage.exists(),"PRIVATE_STAGE_PREEXISTS")
+    stage.mkdir()
     # Explicit current classification interfaces only; do not scan every
     # listed fund's instrument type during the initial bounded trial.
     for kind,labels in A.KINDS.items():
@@ -172,22 +178,26 @@ def worker(root,module,digest):
                 statuses["get_ETF_list"]=type(exc).__name__
         live[kind]=dict(observed_explicit_count=len(found),snapshot_only=len(known-found),
             current_only=len(found-known),interfaces=statuses,universe_complete=False)
-        findings[kind]={}
+        findings[kind]={};staged[kind]={}
         codes=doc["samples"][kind]
         for period,api in API.items():
-            start,end=windows(period);calls+=1
+            require(not daily_priority_window(),"WORKER_DAILY_PRIORITY")
+            start,end=windows(period);calls+=1;retained={}
             try:
                 frames=xtdata.get_market_data_ex(field_list=["time","open","high","low","close","volume","amount"],
                     stock_list=codes,period=api,start_time=start.strftime("%Y%m%d"),
                     end_time=end.strftime("%Y%m%d"),count=-1,dividend_type="none",fill_data=False)
-                review=summarize_frames(frames,codes,period,start,end,E._normalize_quote)
+                review=summarize_frames(frames,codes,period,start,end,E._normalize_quote,retained=retained)
             except (ValueError,RuntimeError,KeyError,TypeError,OSError) as exc:
-                review={c:dict(status="CACHE_QUERY_FAILED",error_type=type(exc).__name__) for c in codes}
+                review={c:dict(status="CACHE_QUERY_FAILED",error_type=type(exc).__name__) for c in codes};retained={}
             findings[kind][period]=dict(start=str(start),end=str(end),records=review)
+            staged[kind][period]=ST.persist(stage,kind,period,codes,start,end,retained,review)
     write_once(out/"probe-worker-result.json",dict(status="BOUNDED_NATIVE_CACHE_PROBE",
         plan_sha256=digest,live_explicit_membership=live,findings=findings,
         qmt_calls_observed_lower_bound=calls,history_download_calls=0,formal_files_written=False,
-        source_units_certified=False,historical_completeness_certified=False))
+        source_units_certified=False,historical_completeness_certified=False,
+        private_stage_format=ST.FORMAT,private_stage=staged,private_stage_rows=sum(x["rows"] for v in staged.values() for x in v.values()),
+        formal_admission_authorized=False))
     return 0
 
 def probe(root,module,digest):
@@ -211,9 +221,10 @@ def probe(root,module,digest):
             d=json.loads(result.read_text(encoding="utf-8"))
             require(intent.is_file() and d["plan_sha256"]==digest and d["history_download_calls"]==0
                 and d["formal_files_written"] is False,"RESULT_SCOPE")
+            ST.validate_result(out,digest,d,load_plan(extra,out,digest)["samples"],windows)
             print("ASSET_CACHE_PROBE="+json.dumps(dict(d,reused=True,result_sha256=sha(result)),sort_keys=True),flush=True)
             return 0
-        require(not intent.exists(),"PREVIOUS_ATTEMPT_REVIEW_REQUIRED")
+        require(not intent.exists() and not ST.stage_folder(out,digest).exists(),"PREVIOUS_ATTEMPT_REVIEW_REQUIRED")
         write_once(intent,dict(plan_sha256=digest,authorized_action="CACHE_READ_ONLY",
             history_download_calls=0,formal_files_written=False))
         cmd=[sys.executable,"-u","-B","-c","import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from plan_asset_backfill import worker; sys.exit(worker(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4]))",str(Path(__file__).resolve().parent),str(root),str(module),digest]
@@ -222,6 +233,8 @@ def probe(root,module,digest):
             print("ASSET_CACHE_PROBE_INTERRUPTED=TIMEOUT_NO_RETRY",flush=True);return 3
         require(p.returncode==0 and result.is_file(),"WORKER_INCOMPLETE_NO_RETRY")
         d=json.loads(result.read_text(encoding="utf-8"))
+        require(d.get("private_stage_format")==ST.FORMAT,"PRIVATE_STAGE_RESULT_REQUIRED")
+        ST.validate_result(out,digest,d,load_plan(extra,out,digest)["samples"],windows)
         print("ASSET_CACHE_PROBE="+json.dumps(dict(d,reused=False,result_sha256=sha(result)),sort_keys=True),flush=True)
         return 0
 

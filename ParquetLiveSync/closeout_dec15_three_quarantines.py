@@ -6,7 +6,7 @@ native day must pass the strict independent DAY gate before private staging.
 The one-shot intent prevents re-query after an interrupted attempt.
 """
 from __future__ import annotations
-import argparse,json,sys
+import argparse,hashlib,json,re,sys
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -65,7 +65,52 @@ def review(frames,inspect,admit):
         records.append(row)
     return records,tables
 
-def run(root,module,receipt_relative):
+def validate_intent(raw):
+    d=json.loads(raw.decode("utf-8"))
+    expected=dict(format=FORMAT,day=DAY,run_receipt_sha256=RUN_SHA,
+        daily_candidate_sha256=DAILY_SHA,gate_sha256=GATE_SHA,
+        symbols=list(SYMBOLS),qmt_download_calls=0)
+    need(type(d) is dict and set(d)==set(expected)|{"calibration_sha256","minute_ledger_sha256"}
+        and all(d.get(k)==v for k,v in expected.items())
+        and type(d["qmt_download_calls"]) is int
+        and all(isinstance(d[k],str) and re.fullmatch(r"[0-9a-f]{64}",d[k])
+            for k in ("calibration_sha256","minute_ledger_sha256")),"DEC15_INTENT_SCOPE")
+    return d
+
+def interrupted_receipt(raw):
+    """The intent proves an attempt was authorized, not that SDK read ran."""
+    bindings=validate_intent(raw)
+    records=[dict(symbol=s,day=DAY,status="INTERRUPTED_ATTEMPT_UNVERIFIED",
+        minute_usable=False,confirmed_suspension=False,prohibit_fill=True) for s in SYMBOLS]
+    return dict(**bindings,status="INTERRUPTED_ATTEMPT_CLOSED_NO_REQUERY",
+        intent_sha256=hashlib.sha256(raw).hexdigest(),records=records,
+        status_counts={"INTERRUPTED_ATTEMPT_UNVERIFIED":3},private_candidates=0,
+        candidate_sha256=None,original_cache_calls=None,new_cache_calls=0,
+        formal_market_files_written=False,append_authorized=False,
+        original_quarantines_cleared=False)
+
+def recover_interrupted(U,L,module,out,receipt_relative):
+    intent=out/"intent.json";done=out/"receipt.json";candidate=out/"1min-private.parquet"
+    partials=[out/(n+".capital-extension-part") for n in ("intent.json","receipt.json")]
+    for path in (intent,done,candidate,*partials):safe(path)
+    # Never discard or certify a surviving candidate or partial receipt.
+    if not intent.is_file() or candidate.exists() or any(p.exists() for p in partials):
+        emit(dict(status="INTERRUPTED_ARTIFACT_REVIEW_REQUIRED",intent_present=intent.is_file(),
+            candidate_present=candidate.exists(),partial_files=[p.name for p in partials if p.exists()],
+            new_cache_calls=0,formal_market_files_written=False))
+        return 3
+    original=AUDIT.audit(module,DAY,RUN_SHA,True,receipt_relative=receipt_relative)
+    validate_original(original)
+    need(L.hash_file(module/"work"/"market_update"/"daily"/(DAY+".parquet"))==DAILY_SHA,
+        "DEC15_DAILY_CANDIDATE_PIN")
+    need(intent.stat().st_size<=16384,"DEC15_INTENT_SIZE")
+    raw=intent.read_bytes();result=interrupted_receipt(raw)
+    need(intent.read_bytes()==raw and not done.exists() and not candidate.exists()
+        and not any(p.exists() for p in partials),"DEC15_INTERRUPTED_ARTIFACT_CHANGED")
+    A.atomic_new(done,U.P.canonical(result))
+    emit(result);return 0
+
+def run(root,module,receipt_relative,recover=False):
     if daily_priority_window():
         emit(dict(status="DAILY_UPDATE_PRIORITY_WINDOW",qmt_download_calls=0));return 75
     module=module.resolve();sys.path.insert(0,str(module))
@@ -95,7 +140,12 @@ def run(root,module,receipt_relative):
                 and [r["symbol"] for r in result["records"]]==list(SYMBOLS)
                 and (L.hash_file(candidate)==result["candidate_sha256"] if result["private_candidates"] else not candidate.exists()),
                 "DEC15_RECEIPT_DRIFT")
+            if result["status"]=="INTERRUPTED_ATTEMPT_CLOSED_NO_REQUERY":
+                need(intent.is_file() and interrupted_receipt(intent.read_bytes())==result,
+                    "DEC15_INTERRUPTED_RECEIPT_DRIFT")
             emit(dict(result,reused_receipt=True,new_cache_calls=0));return 0
+        if recover:
+            return recover_interrupted(U,L,module,out,receipt_relative)
         need(not intent.exists() and not candidate.exists(),"DEC15_PRIOR_ATTEMPT_REVIEW_REQUIRED")
         need(not list(workspace.glob("intent-*.json")),"DEC15_MARKET_INTENT_PRESENT")
         original=AUDIT.audit(module,DAY,RUN_SHA,True,receipt_relative=receipt_relative)
@@ -173,5 +223,6 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root",type=Path,required=True);p.add_argument("--module",type=Path,required=True)
     p.add_argument("--receipt-relative",default="last-afternoon-unified.json")
-    a=p.parse_args();return run(a.root,a.module,a.receipt_relative)
+    p.add_argument("--recover-interrupted",action="store_true",help="Seal intent-only attempt; never query QMT")
+    a=p.parse_args();return run(a.root,a.module,a.receipt_relative,a.recover_interrupted)
 if __name__=="__main__":sys.exit(main())

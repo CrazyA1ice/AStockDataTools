@@ -111,5 +111,39 @@ class AuditTests(unittest.TestCase):
         with self.assertRaisesRegex(a.EvidenceError,'PARQUET_MISSING_OR_LINKED'):
             self.run_audit(verify=True)
 
+    def modern(self):
+        self.run['run_scope']='ALL_FIVE_SECTIONS';self.save_run()
+        self.meta['minute_grid_contract']=a.PAID_241
+        self.meta['rows']=self.stage['rows']=5206*241
+        self.q['BJ920021']='ValueError: QMT returned no original OHLCVA 1m: 920021.BJ'
+        self.stage['quarantine']=3;self.meta['expected_stock_days']=5209
+        self.log.write_text(a.MARKER+json.dumps(self.stage)+'\n',encoding='utf-8')
+        self.save_meta()
+    def test_five_sections_paid241_bj_and_sha(self):
+        self.modern()
+        o=self.run_audit(verify=True)
+        self.assertEqual(o['bars_per_accepted_stock'],241)
+        self.assertEqual(o['quarantined'],3)
+        self.assertEqual(o['run_scope'],'ALL_FIVE_SECTIONS')
+        self.assertTrue(o['parquet_content_sha_verified'])
+        self.assertFalse(o['data_quality_cleared'])
+    def test_five_sections_missing_contract_rejected(self):
+        self.modern();del self.meta['minute_grid_contract'];self.save_meta()
+        with self.assertRaisesRegex(a.EvidenceError,'UNKNOWN_MINUTE_GRID_CONTRACT'):
+            self.run_audit()
+    def test_paid241_cannot_pass_legacy_rows(self):
+        self.modern();self.meta['rows']=self.stage['rows']=5206*240
+        self.log.write_text(a.MARKER+json.dumps(self.stage)+'\n');self.save_meta()
+        with self.assertRaisesRegex(a.EvidenceError,'STAGED_FIELDS_INVALID'):
+            self.run_audit()
+    def test_unrecognized_scope_or_contract_rejected(self):
+        self.modern();self.run['run_scope']='MARKET_HISTORY_ONLY_PRE_2005';self.save_run()
+        with self.assertRaisesRegex(a.EvidenceError,'WRONG_SCHEDULED_RUN'):
+            self.run_audit()
+        self.run['run_scope']='ALL_FIVE_SECTIONS';self.save_run()
+        self.meta['minute_grid_contract']='unknown';self.save_meta()
+        with self.assertRaisesRegex(a.EvidenceError,'UNKNOWN_MINUTE_GRID_CONTRACT'):
+            self.run_audit()
+
 if __name__ == '__main__':
     unittest.main()

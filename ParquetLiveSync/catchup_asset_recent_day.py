@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse,json,os,subprocess,sys
 from collections import Counter
 from contextlib import ExitStack
-from datetime import date,timedelta
+from datetime import date,datetime,timedelta
 from pathlib import Path
 import append_asset_recent_day_pilot as R
 import close_asset_day_expansion as C
@@ -37,7 +37,49 @@ def cohorts(plan,closeout):
     need(len(selected)==len({c for _,c in selected})==2301,"CATCHUP_UNIQUE_SCOPE")
     return [[list(x) for x in selected[i:i+SIZE]] for i in range(0,len(selected),SIZE)]
 
-def scope(root,module,batch):
+DAILY_FORMAT="asset_native_day_increment_v1"
+LAST_PREVIEW="0ddb9479bb7922a83452a9ce162f79bccc6f82cb6124c246cd266528fae9b3c9"
+LAST_CAPTURE="1ce01042a1f8d6a1a3b67d5451ef198562e50858d90634ee81fe3e625cc4fc98"
+
+def target_months(target):
+    previous=target.replace(day=1)-timedelta(days=1)
+    return (previous.strftime("%Y-%m"),target.strftime("%Y-%m"))
+
+def check_target(target,now=None):
+    now=now or datetime.now(A.UTC8)
+    need(type(target) is date and END<target<=now.date() and target.weekday()<5,"DAILY_TARGET_SCOPE")
+    need(target<now.date() or (now.hour,now.minute)>=(20,5),"DAILY_TARGET_NOT_CLOSED")
+
+def daily_cohorts(plan,closeout):
+    residual=closeout["residual"]
+    need(set(residual)==set(A.KINDS),"DAILY_RESIDUAL_SCOPE")
+    selected=[]
+    for kind in A.KINDS:
+        all_codes={x["symbol"] for x in plan["assets"][kind]}
+        need(set(residual[kind])<=all_codes,"DAILY_RESIDUAL_MEMBERS")
+        selected.extend((kind,c) for c in sorted(all_codes-set(residual[kind])))
+    need(len(selected)==len({c for _,c in selected})==2305,"DAILY_UNIQUE_SCOPE")
+    return [[list(x) for x in selected[i:i+SIZE]] for i in range(0,len(selected),SIZE)]
+
+def verify_prior_catchup(out):
+    # Verify completed receipt scope, not a new QMT capture or history scan.
+    folder=out/"recent-day-catchup-20261216"
+    totals=Counter()
+    for i in range(1,59):
+        batch=A.safe(folder/("batch-%03d"%i))
+        r=D.json_read(batch/"apply-receipt.json")
+        need(r["status"]=="NATIVE_RECENT_BATCH_COMMITTED" and r["batch"]==i
+            and r["target"]==str(END) and r["total_batches"]==58
+            and r["old_rows_preserved"] is True and r["progress_modified"] is False
+            and r["preview_sha256"]==P.sha(batch/"preview.json")
+            and r["capture_sha256"]==P.sha(batch/"capture.json"),"DAILY_PRIOR_RECEIPT")
+        for k in ("selected","symbols","added","files","target_reached","candidate_with_missing_weekdays"):
+            totals[k]+=r[k]
+        if i==58:need(r["preview_sha256"]==LAST_PREVIEW and r["capture_sha256"]==LAST_CAPTURE,"DAILY_LAST_PIN")
+    need(dict(totals)==dict(selected=2301,symbols=2300,added=52869,files=4599,
+        target_reached=2297,candidate_with_missing_weekdays=3),"DAILY_PRIOR_TOTALS")
+
+def scope(root,module,batch,target=None):
     extra,out=P.paths(root,module);plan=P.load_plan(extra,out,D.PLAN)
     path=out/"day-expansion-closeout.json";need(P.sha(path)==R.CLOSEOUT,"CATCHUP_CLOSEOUT_PIN")
     close=D.json_read(path)
@@ -46,10 +88,15 @@ def scope(root,module,batch):
     r=D.json_read(pilot/"apply-receipt.json")
     need(r["status"]=="NATIVE_RECENT_DAY_APPENDED" and r["preview_sha256"]==PILOT_APPEND
         and r["added"]==92 and r["old_rows_preserved"] is True,"CATCHUP_PILOT_RECEIPT")
-    groups=cohorts(plan,close);need(1<=batch<=len(groups),"CATCHUP_BATCH")
-    folder=A.safe(out/"recent-day-catchup-20261216"/("batch-%03d"%batch))
-    base=dict(format=FORMAT,closeout_sha256=R.CLOSEOUT,pilot_append_sha256=PILOT_APPEND,
-        batch=batch,total_batches=len(groups),cohort=groups[batch-1],target=str(END))
+    if target is None:
+        groups=cohorts(plan,close);end=END;fmt=FORMAT;name="recent-day-catchup-20261216"
+    else:
+        check_target(target);verify_prior_catchup(out)
+        groups=daily_cohorts(plan,close);end=target;fmt=DAILY_FORMAT;name="day-increment-"+target.strftime("%Y%m%d")
+    need(1<=batch<=len(groups),"CATCHUP_BATCH")
+    folder=A.safe(out/name/("batch-%03d"%batch))
+    base=dict(format=fmt,closeout_sha256=R.CLOSEOUT,pilot_append_sha256=PILOT_APPEND,
+        batch=batch,total_batches=len(groups),cohort=groups[batch-1],target=str(end))
     return extra,folder,base
 
 def validate_month(rows,code,month):
@@ -59,14 +106,14 @@ def validate_month(rows,code,month):
     days=[R.day(r) for r in rows]
     need(len(days)==len(set(days)) and all(d.weekday()<5 for d in days),"CATCHUP_OLD_DATES")
 
-def prepare_old(extra,folder,kind,code):
+def prepare_old(extra,folder,kind,code,*,end=END,window=MONTHS):
     target=A.safe(extra/kind/"day"/code)
     if not target.is_dir():return None,"NO_LOCAL_DAY_FOLDER"
     names=[p.name for p in target.iterdir()]
-    if any(not A.SHARD.fullmatch(n) for n in names) or "2026.parquet" in names:
+    if any(not A.SHARD.fullmatch(n) for n in names) or any(m[:4]+".parquet" in names for m in window):
         return None,"DAY_LAYOUT_REVIEW"
     months={};old=[]
-    for month in MONTHS:
+    for month in window:
         p=A.safe(target/(month+".parquet"))
         if not p.exists():continue
         raw=ST.read_bytes(p);rows=ST.decode(raw).to_pylist()
@@ -77,7 +124,8 @@ def prepare_old(extra,folder,kind,code):
         old.extend(rows)
     if not old:return None,"OLDER_THAN_RECENT_WINDOW"
     last=R.day(old[-1])
-    if last>=END:return None,"AT_OR_AFTER_TARGET"
+    if last>=end:
+        return None,"AT_OR_AFTER_TARGET" if any(R.day(r)==end for r in old) else "TARGET_INTERNAL_GAP_REVIEW"
     return dict(months=months,last_date=str(last)),None
 
 def dat_index(datadir,codes):
@@ -107,42 +155,43 @@ def preserve_dat(folder,code,matches):
     need(P.sha(dest)==sha and P.sha(p)==sha,"CATCHUP_DAT_PIN")
     return dict(path=str(p),backup=str(dest),sha256=sha,bytes=len(raw))
 
-def read_old(folder,code,control):
+def read_old(folder,code,control,*,window=MONTHS):
     old={}
     for month,v in control["months"].items():
-        need(month in MONTHS and v["file"]==code+"-"+month+".parquet","CATCHUP_OLD_NAME")
+        need(month in window and v["file"]==code+"-"+month+".parquet","CATCHUP_OLD_NAME")
         raw=ST.read_bytes(folder/"old"/v["file"]);need(R.digest(raw)==v["sha256"],"CATCHUP_OLD_PIN")
         rows=ST.decode(raw).to_pylist();validate_month(rows,code,month)
         need(len(rows)==v["rows"],"CATCHUP_OLD_COUNT");old[month]=(raw,rows)
-    joined=[r for m in MONTHS if m in old for r in old[m][1]]
+    joined=[r for m in window if m in old for r in old[m][1]]
     need(joined and str(R.day(joined[-1]))==control["last_date"],"CATCHUP_LAST_PIN")
     return old,joined[-1]
 
-def merge(old,anchor,fresh,code):
+def merge(old,anchor,fresh,code,*,end=END,window=MONTHS):
     last=R.day(anchor)
-    ST.check_rows(fresh,code,last,END)
+    ST.check_rows(fresh,code,last,end)
     observed=[R.day(r) for r in fresh]
     need(len(set(observed))==len(observed) and all(d.weekday()<5 for d in observed),"CATCHUP_FRESH_DATES")
     need(fresh[0]==anchor,"CATCHUP_OVERLAP")
     new=fresh[1:];parts={}
-    for m in MONTHS:
+    for m in window:
         rows=[r for r in new if str(R.day(r))[:7]==m]
         if rows:
             combined=(old[m][1] if m in old else [])+rows
             validate_month(combined,code,m);parts[m]=(combined,len(rows))
-    missing=[str(last+timedelta(days=i)) for i in range(1,(END-last).days+1)
+    missing=[str(last+timedelta(days=i)) for i in range(1,(end-last).days+1)
         if (last+timedelta(days=i)).weekday()<5 and last+timedelta(days=i) not in observed]
     return parts,missing
 
-def capture(root,module,datadir,batch):
-    extra,folder,base=scope(root,module,batch)
+def capture(root,module,datadir,batch,target=None):
+    extra,folder,base=scope(root,module,batch,target)
+    end=date.fromisoformat(base["target"]);window=target_months(end)
     need(D.allowed() and D.json_read(folder/"capture-intent.json")==base
         and not (folder/"capture.json").exists(),"CATCHUP_CAPTURE_INTENT")
     for n in ("old","native","dat-preimages"):
         A.safe(folder/n).mkdir()
     controls={};records={}
     for kind,code in base["cohort"]:
-        try:control,reason=prepare_old(extra,folder,kind,code)
+        try:control,reason=prepare_old(extra,folder,kind,code,end=end,window=window)
         except (ValueError,TypeError,KeyError,RuntimeError,OverflowError):control,reason=None,"OLD_VALIDATION_FAILED"
         if control:controls[code]=control
         else:records[code]={"status":reason}
@@ -166,21 +215,21 @@ def capture(root,module,datadir,batch):
             P.write_once(folder/"download-intent.json",intent)
             with (folder/"download-intent.json").open("r+b") as f:os.fsync(f.fileno())
             xtdata.download_history_data2(codes,period="1d",start_time=start.strftime("%Y%m%d"),
-                end_time=END.strftime("%Y%m%d"),callback=None,incrementally=False)
+                end_time=end.strftime("%Y%m%d"),callback=None,incrementally=False)
             calls=1
             frames=xtdata.get_market_data_ex(field_list=["time",*ST.FIELDS],stock_list=codes,
-                period="1d",start_time=start.strftime("%Y%m%d"),end_time=END.strftime("%Y%m%d"),
+                period="1d",start_time=start.strftime("%Y%m%d"),end_time=end.strftime("%Y%m%d"),
                 count=-1,dividend_type="none",fill_data=False)
             need(type(frames) is dict and set(frames)<=set(codes),"CATCHUP_RESPONSE")
             for code in codes:
                 try:
-                    old,anchor=read_old(folder,code,controls[code])
-                    rows=E._normalize_quote(code,frames.get(code),since=R.day(anchor),until=END,period="day")
+                    old,anchor=read_old(folder,code,controls[code],window=window)
+                    rows=E._normalize_quote(code,frames.get(code),since=R.day(anchor),until=end,period="day")
                     if not rows:
                         records[code]={"status":"NO_ROWS_AFTER_DOWNLOAD"};continue
                     if rows[0]!=anchor:
                         records[code]={"status":"OVERLAP_NOT_EXACT"};continue
-                    parts,missing=merge(old,anchor,rows,code)
+                    parts,missing=merge(old,anchor,rows,code,end=end,window=window)
                     if not parts:
                         records[code]={"status":"NO_NEW_ROWS","missing_weekdays":missing};continue
                     raw=D.render(rows);name=code+".parquet";D.write_new(folder/"native"/name,raw)
@@ -198,6 +247,7 @@ def capture(root,module,datadir,batch):
     return 0
 
 def build(extra,folder,base):
+    end=date.fromisoformat(base["target"]);window=target_months(end)
     doc=D.json_read(folder/"capture.json")
     need(all(doc.get(k)==v for k,v in base.items()) and doc["formal_files_written"] is False,"CATCHUP_CAPTURE_SCOPE")
     need(set(doc["records"])=={c for _,c in base["cohort"]},"CATCHUP_RECORDS")
@@ -216,8 +266,8 @@ def build(extra,folder,base):
         need(code in pre and r["file"]==code+".parquet","CATCHUP_SOURCE_NAME")
         names.add(r["file"]);raw=ST.read_bytes(folder/"native"/r["file"])
         need(R.digest(raw)==r["sha256"],"CATCHUP_NATIVE_PIN")
-        old,anchor=read_old(folder,code,doc["controls"][code])
-        fresh=ST.decode(raw).to_pylist();parts,missing=merge(old,anchor,fresh,code)
+        old,anchor=read_old(folder,code,doc["controls"][code],window=window)
+        fresh=ST.decode(raw).to_pylist();parts,missing=merge(old,anchor,fresh,code,end=end,window=window)
         need(parts and len(fresh)-1==r["added"] and missing==r["missing_weekdays"]
             and str(R.day(fresh[-1]))==r["last_date"],"CATCHUP_SOURCE_PARITY")
         for month,(rows,added) in parts.items():
@@ -237,9 +287,10 @@ def build(extra,folder,base):
         source_units_certified=False,historical_completeness_certified=False)
     return m,bodies,olds
 
-def apply_batch(root,module,datadir,batch):
+def apply_batch(root,module,datadir,batch,target=None):
     if not D.allowed():print("ASSET_CATCHUP_DEFERRED=DAILY_PRIORITY");return 75
-    module=A.safe(module);extra,folder,base=scope(root,module,batch)
+    module=A.safe(module);extra,folder,base=scope(root,module,batch,target)
+    end=date.fromisoformat(base["target"])
     sys.path.insert(0,str(module))
     import live_sync as LIVE
     from apply_financial_targeted_revisions import acquire_writer
@@ -253,12 +304,12 @@ def apply_batch(root,module,datadir,batch):
         if receipt.exists():
             r=D.json_read(receipt)
             need(r["status"]=="NATIVE_RECENT_BATCH_COMMITTED" and r["batch"]==batch
-                and r["preview_sha256"]==P.sha(preview) and r["capture_sha256"]==P.sha(folder/"capture.json"),"CATCHUP_REPLAY")
+                and r["target"]==str(end) and r["preview_sha256"]==P.sha(preview) and r["capture_sha256"]==P.sha(folder/"capture.json"),"CATCHUP_REPLAY")
             print("ASSET_CATCHUP_BATCH="+json.dumps(dict(r,reused=True),sort_keys=True),flush=True);return 0
         if not (folder/"capture.json").exists():
             need(not any(folder.iterdir()),"CATCHUP_INTERRUPTED_NO_AUTOMATIC_DOWNLOAD")
             P.write_once(folder/"capture-intent.json",base)
-            cmd=[sys.executable,"-u","-B","-c","import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); import catchup_asset_recent_day as T; sys.exit(T.capture(Path(sys.argv[2]),Path(sys.argv[3]),Path(sys.argv[4]),int(sys.argv[5])))",str(Path(__file__).resolve().parent),str(root),str(module),str(datadir),str(batch)]
+            cmd=[sys.executable,"-u","-B","-c","import sys; from pathlib import Path; from datetime import date; sys.path.insert(0,sys.argv[1]); import catchup_asset_recent_day as T; sys.exit(T.capture(Path(sys.argv[2]),Path(sys.argv[3]),Path(sys.argv[4]),int(sys.argv[5]),date.fromisoformat(sys.argv[6]) if sys.argv[6] else None))",str(Path(__file__).resolve().parent),str(root),str(module),str(datadir),str(batch),str(target) if target else ""]
             try:p=subprocess.run(cmd,timeout=300,check=False)
             except subprocess.TimeoutExpired:
                 print("ASSET_CATCHUP_INTERRUPTED=TIMEOUT_NO_RETRY",flush=True);return 3
@@ -290,8 +341,8 @@ def apply_batch(root,module,datadir,batch):
         records=m["records"]
         result=dict(status="NATIVE_RECENT_BATCH_COMMITTED",batch=batch,total_batches=base["total_batches"],
             selected=len(base["cohort"]),symbols=m["symbols"],added=m["added"],files=len(m["files"]),
-            target=str(END),target_reached=sum(r["status"]=="AT_OR_AFTER_TARGET" or
-                (r["status"]=="NATIVE_RECENT_CANDIDATE" and r["last_date"]==str(END)) for r in records.values()),
+            target=str(end),target_reached=sum(r["status"]=="AT_OR_AFTER_TARGET" or
+                (r["status"]=="NATIVE_RECENT_CANDIDATE" and r["last_date"]==str(end)) for r in records.values()),
             candidate_with_missing_weekdays=sum(r["status"]=="NATIVE_RECENT_CANDIDATE" and bool(r["missing_weekdays"]) for r in records.values()),
             status_counts=dict(Counter(r["status"] for r in records.values())),preview_sha256=pin,
             capture_sha256=m["capture_sha256"],download_calls=m["download_calls"],cache_read_calls=m["cache_read_calls"],
@@ -304,8 +355,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root",type=Path,required=True);p.add_argument("--module",type=Path,required=True)
     p.add_argument("--datadir",type=Path,required=True);p.add_argument("--batch",type=int,required=True)
+    p.add_argument("--target",type=date.fromisoformat,help="Explicit completed trading-date candidate; omit to replay Dec16 historical catchup")
     p.add_argument("--download",action="store_true");p.add_argument("--allow-qmt-cache-mutation",action="store_true")
     p.add_argument("--apply",action="store_true")
     a=p.parse_args();need(a.download and a.allow_qmt_cache_mutation and a.apply,"CATCHUP_EXPLICIT_FLAGS")
-    return apply_batch(a.root,a.module,a.datadir,a.batch)
+    return apply_batch(a.root,a.module,a.datadir,a.batch,a.target)
 if __name__=="__main__":sys.exit(main())

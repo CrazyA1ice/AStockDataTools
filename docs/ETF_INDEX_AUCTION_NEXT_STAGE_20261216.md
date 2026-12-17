@@ -45,3 +45,8 @@ Owner a439dc43: tests 2/2 PASS, batch1 36/40, 74,017 rows/555 files; batch91 14/
 ### Closeout owner path regression fix (2026-12-17)
 
 Owner 73e2c8a1 failed before census or QMT access: X.paths returns batch-001, not the parent plan directory. Resolve canonical plan root via P.paths and separately check X.paths pilot/batch scope. Normalize the SDK's observed bin.x64/../datadir spelling against the strictly checked explicit physical DAT root. Preserve all preimage, writer, priority, no-retry and data admission gates. Add two regression tests for root routing and SDK root spelling. No existing receipt, data, or task migration required. Owner verification pending.
+
+
+## Owner closeout and recent exact append
+
+Owner ab9e5700: 4/4 tests PASS. 92/92 cohort receipts, 2437 selected, 2293 admitted, 3,531,897 rows/37,139 files; combined with initial pilot 2303 new symbols, 3,568,407 rows/37,393 files. Receipt-credited coverage ETF1719/1839 index586/610; residual ETF120 no cache, index6 no cache/18 validation failed. Closeout SHA b04e24f7d14befc5ab12285a0761f76b082175dfdfac76f25902e4d4d5c844b7. Recent guarded single download succeeded 4/4 exact Nov13 overlap, each 23 rows Nov16-Dec16, 92 new private rows total; download intent b0d1a07b7fd06a95daf2468e08ae259a0e4dced5313fc17a146ca76d0677c301. Implement pinned append of those rows only, 4 November replacements preserving every old row and 4 new December shards; exact old SHA backup, private preview/intent, canonical lock, per-file atomic writes and resumable exact postimages. No QMT calls or legacy progress updates. Two tests and actual append pending. Scaling to current universe and latest day is next, no historical completeness or unit certification.

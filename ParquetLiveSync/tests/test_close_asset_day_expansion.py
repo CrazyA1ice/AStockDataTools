@@ -1,9 +1,33 @@
 import sys,tempfile,unittest
 from pathlib import Path
+from unittest.mock import patch
+from types import SimpleNamespace
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import close_asset_day_expansion as C
 
 class CloseoutTests(unittest.TestCase):
+    def test_closeout_uses_plan_root_not_batch_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/"AllCycleAStockData";root.mkdir()
+            module=Path(d)/"ParquetLiveSync";module.mkdir()
+            extra,out=C.P.paths(root,module)
+            batch=out/"day-cache-expansion"/"batch-001"
+            with patch.object(C.X,"paths",return_value=(extra,batch,{},92)), patch.object(C.P,"load_plan",return_value={"plan":True}) as load:
+                self.assertEqual(C.closeout_paths(root,module),(extra,out,{"plan":True}))
+                load.assert_called_once_with(extra,out,C.D.PLAN)
+            with patch.object(C.X,"paths",return_value=(extra,out,{},92)):
+                with self.assertRaisesRegex(ValueError,"CLOSEOUT_PATH_SCOPE"):
+                    C.closeout_paths(root,module)
+
+    def test_sdk_datadir_parent_component_and_wrong_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);dat=p/"datadir";dat.mkdir();(p/"bin.x64").mkdir()
+            sdk=SimpleNamespace(get_data_dir=lambda:str(p/"bin.x64"/".."/"datadir"))
+            C.verify_sdk_datadir(sdk,dat)
+            other=p/"other";other.mkdir()
+            with self.assertRaisesRegex(ValueError,"SDK_DAT_ROOT_MISMATCH"):
+                C.verify_sdk_datadir(sdk,other)
+
     def test_dat_preimages_exact_immutable(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);dat=p/"dat";day=dat/"SH"/"86400";day.mkdir(parents=True)

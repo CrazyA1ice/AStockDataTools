@@ -116,6 +116,15 @@ def dat_preimages(datadir,folder,codes):
         result[code]=dict(path=str(p),backup=str(dest),bytes=len(raw),sha256=digest)
     return result
 
+def verify_sdk_datadir(xtdata,datadir):
+    # Some QMT builds return bin.x64/../datadir. Resolve that spelling
+    # before comparing to the strictly checked owner-supplied physical root.
+    need(callable(getattr(xtdata,"get_data_dir",None)),"SDK_DAT_ROOT_MISMATCH")
+    expected=A.safe(datadir)
+    raw=Path(xtdata.get_data_dir())
+    need(raw.is_absolute() and expected.is_dir() and raw.resolve(strict=True)==expected,
+        "SDK_DAT_ROOT_MISMATCH")
+
 def worker(root,module,datadir,closeout_sha):
     extra,out=P.paths(root,module);folder=A.safe(out/"recent-day-pilot-20261216")
     need(D.allowed() and P.sha(out/"day-expansion-closeout.json")==closeout_sha,"RECENT_CLOSEOUT_PIN")
@@ -124,7 +133,7 @@ def worker(root,module,datadir,closeout_sha):
     import qmt_extra_data as E
     from xtquant import xtdata
     need(Path(E.__file__).resolve()==module/"qmt_extra_data.py","RECENT_NORMALIZER")
-    need(callable(getattr(xtdata,"get_data_dir",None)) and A.safe(Path(xtdata.get_data_dir()))==A.safe(datadir),"SDK_DAT_ROOT_MISMATCH")
+    verify_sdk_datadir(xtdata,datadir)
     need(callable(getattr(xtdata,"download_history_data2",None)),"DOWNLOAD_API")
     need(not (folder/"download-intent.json").exists(),"DOWNLOAD_NO_RETRY")
     pre=dat_preimages(datadir,folder,codes)
@@ -168,10 +177,18 @@ def worker(root,module,datadir,closeout_sha):
     print("ASSET_RECENT_DAY_PILOT="+json.dumps(report,sort_keys=True),flush=True)
     return 0
 
+def closeout_paths(root,module):
+    # X.paths returns a numbered BATCH directory, never the plan directory.
+    extra,out=P.paths(root,module)
+    checked_extra,batch_folder,_,total=X.paths(root,module,1)
+    need(checked_extra==extra and batch_folder==A.safe(out/"day-cache-expansion"/"batch-001")
+        and total==92,"CLOSEOUT_PATH_SCOPE")
+    return extra,out,P.load_plan(extra,out,D.PLAN)
+
 def run(root,module,datadir,download,allow_mutation):
     need(download==allow_mutation,"EXPLICIT_BOTH_FLAGS")
     if not D.allowed():print("ASSET_CLOSEOUT_DEFERRED=DAILY_PRIORITY");return 75
-    module=A.safe(module);extra,out,_,_=X.paths(root,module,1);plan=P.load_plan(extra,out,D.PLAN)
+    module=A.safe(module);extra,out,plan=closeout_paths(root,module)
     sys.path.insert(0,str(module))
     import live_sync as LIVE
     from apply_financial_targeted_revisions import acquire_writer
